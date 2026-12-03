@@ -1,6 +1,11 @@
 output "node_ip" {
-  description = "Reserved private IP address of the Talos node."
+  description = "Reserved private IP address of the Talos control-plane node."
   value       = module.libvirt.node_ip
+}
+
+output "worker_node_ip" {
+  description = "Reserved private IP address of the Talos worker node."
+  value       = module.libvirt.worker_node_ip
 }
 
 output "kubeconfig" {
@@ -23,4 +28,9 @@ output "talos_version" {
 output "kubernetes_version" {
   description = "Kubernetes version selected for the cluster."
   value       = var.kubernetes_version
+}
+
+output "installer_image" {
+  description = "Talos Image Factory installer image used by the nodes."
+  value       = module.talos_image.installer_image
 }

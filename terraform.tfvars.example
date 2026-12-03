@@ -10,6 +10,12 @@ vcpu            = 4
 memory_mib      = 8192
 system_disk_gib = 80
 
+# The additional worker defaults to 2 vCPUs, 4 GiB RAM, and a 40 GiB disk.
+worker_vcpu            = 2
+worker_memory_mib      = 4096
+worker_system_disk_gib = 40
+worker_vm_mac_address  = "52:54:00:15:00:11"
+
 # Match these IDs to the libvirt-qemu account on the host if they differ from Ubuntu's defaults.
 qemu_uid = "64055"
 qemu_gid = "64055"

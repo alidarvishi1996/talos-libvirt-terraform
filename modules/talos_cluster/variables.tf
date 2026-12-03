@@ -13,7 +13,22 @@ variable "kubernetes_version" {
 }
 
 variable "node_ip" {
-  description = "Stable private IP of the single Talos control-plane node."
+  description = "Stable private IP of the Talos control-plane node."
+  type        = string
+}
+
+variable "worker_ip" {
+  description = "Stable private IP of the Talos worker node."
+  type        = string
+}
+
+variable "control_plane_domain_id" {
+  description = "Libvirt domain ID used to ensure the control-plane VM exists before configuration apply."
+  type        = string
+}
+
+variable "worker_domain_id" {
+  description = "Libvirt domain ID used to ensure the worker VM exists before configuration apply."
   type        = string
 }
 
@@ -22,6 +37,39 @@ variable "system_disk_generation" {
   type        = string
 }
 
+variable "worker_system_disk_generation" {
+  description = "Opaque value that changes when the Libvirt worker system disk is replaced."
+  type        = string
+}
+
 variable "talos_version" {
   type = string
+}
+
+variable "registry_mirror_enabled" {
+  description = "Route factory.talos.dev, ghcr.io, and registry.k8s.io pulls through the local OCI registry."
+  type        = bool
+}
+
+variable "registry_endpoint" {
+  description = "Host and port of the local OCI registry, without a URL scheme."
+  type        = string
+}
+
+variable "registry_username" {
+  description = "Local OCI registry authentication username."
+  type        = string
+  sensitive   = true
+}
+
+variable "registry_password" {
+  description = "Local OCI registry authentication password."
+  type        = string
+  sensitive   = true
+}
+
+variable "registry_ca_pem" {
+  description = "PEM-encoded CA certificate used to verify the local OCI registry."
+  type        = string
+  sensitive   = true
 }

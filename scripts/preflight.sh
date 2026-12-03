@@ -17,6 +17,7 @@ check_command terraform
 check_command virsh
 check_command kubectl
 check_command curl
+check_command python3
 
 if grep -qm1 -E '(^| )(vmx|svm)( |$)' /proc/cpuinfo; then
   printf 'OK   CPU virtualization flag found\n'

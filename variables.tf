@@ -44,7 +44,7 @@ variable "storage_pool_name" {
 }
 
 variable "storage_pool_path" {
-  description = "Host directory where the VM disk and downloaded ISO will be stored."
+  description = "Host directory where both VM disks and the shared ISO will be stored."
   type        = string
   default     = "/var/lib/libvirt/images/talos-lab"
 
@@ -55,7 +55,7 @@ variable "storage_pool_path" {
 }
 
 variable "network_cidr" {
-  description = "Private NAT subnet for the Talos VM; choose a range that does not overlap your LAN or VPNs."
+  description = "Private NAT subnet for both Talos VMs; choose a range that does not overlap your LAN or VPNs."
   type        = string
   default     = "192.168.150.0/24"
 
@@ -73,6 +73,17 @@ variable "vm_mac_address" {
   validation {
     condition     = can(regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", var.vm_mac_address))
     error_message = "vm_mac_address must be a colon-separated MAC address."
+  }
+}
+
+variable "worker_vm_mac_address" {
+  description = "Stable MAC address used by libvirt DHCP to reserve the worker node IP."
+  type        = string
+  default     = "52:54:00:15:00:11"
+
+  validation {
+    condition     = can(regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", var.worker_vm_mac_address)) && lower(var.worker_vm_mac_address) != lower(var.vm_mac_address)
+    error_message = "worker_vm_mac_address must be a valid MAC address different from vm_mac_address."
   }
 }
 
@@ -99,7 +110,7 @@ variable "qemu_gid" {
 }
 
 variable "vcpu" {
-  description = "Number of virtual CPUs assigned to the single-node cluster."
+  description = "Number of virtual CPUs assigned to the control-plane node."
   type        = number
   default     = 4
 
@@ -110,7 +121,7 @@ variable "vcpu" {
 }
 
 variable "memory_mib" {
-  description = "VM memory in MiB. 8192 MiB is a practical starting point for one control-plane/workload node."
+  description = "Control-plane memory in MiB. 8192 MiB is a practical starting point for the lab node."
   type        = number
   default     = 8192
 
@@ -128,5 +139,80 @@ variable "system_disk_gib" {
   validation {
     condition     = var.system_disk_gib >= 40 && floor(var.system_disk_gib) == var.system_disk_gib
     error_message = "system_disk_gib must be a whole number of at least 40."
+  }
+}
+
+variable "worker_vcpu" {
+  description = "Number of virtual CPUs assigned to the worker node."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.worker_vcpu >= 2 && floor(var.worker_vcpu) == var.worker_vcpu
+    error_message = "worker_vcpu must be a whole number of at least 2."
+  }
+}
+
+variable "worker_memory_mib" {
+  description = "Memory in MiB assigned to the worker node."
+  type        = number
+  default     = 4096
+
+  validation {
+    condition     = var.worker_memory_mib >= 4096 && floor(var.worker_memory_mib) == var.worker_memory_mib
+    error_message = "worker_memory_mib must be a whole number of at least 4096."
+  }
+}
+
+variable "worker_system_disk_gib" {
+  description = "Persistent Talos and Kubernetes data disk size for the worker node."
+  type        = number
+  default     = 40
+
+  validation {
+    condition     = var.worker_system_disk_gib >= 40 && floor(var.worker_system_disk_gib) == var.worker_system_disk_gib
+    error_message = "worker_system_disk_gib must be a whole number of at least 40."
+  }
+}
+
+variable "registry_mirror_enabled" {
+  description = "Configure Talos to mirror factory.talos.dev, ghcr.io, and registry.k8s.io through the local OCI registry."
+  type        = bool
+  default     = false
+}
+
+variable "registry_endpoint" {
+  description = "Host and port of the local OCI registry, without a URL scheme."
+  type        = string
+  default     = "192.168.150.1:5000"
+}
+
+variable "registry_ca_file" {
+  description = "Local PEM CA certificate file used to verify the private registry TLS certificate."
+  type        = string
+  default     = "ops/registry/runtime/certs/ca.crt"
+}
+
+variable "registry_username" {
+  description = "Username Talos uses to authenticate to the local OCI registry. Pass through TF_VAR_registry_username."
+  type        = string
+  sensitive   = true
+  default     = null
+
+  validation {
+    condition     = !var.registry_mirror_enabled || (var.registry_username != null && trimspace(var.registry_username) != "")
+    error_message = "Set registry_username when registry_mirror_enabled is true."
+  }
+}
+
+variable "registry_password" {
+  description = "Password Talos uses to authenticate to the local OCI registry. Pass through TF_VAR_registry_password."
+  type        = string
+  sensitive   = true
+  default     = null
+
+  validation {
+    condition     = !var.registry_mirror_enabled || (var.registry_password != null && var.registry_password != "")
+    error_message = "Set registry_password when registry_mirror_enabled is true."
   }
 }
