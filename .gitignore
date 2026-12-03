@@ -1,0 +1,32 @@
+# Terraform working files and local state
+.terraform/
+.cache/
+*.tfstate
+*.tfstate.*
+terraform.tfstate*
+crash.log
+crash.*.log
+*.tfplan
+
+# Local variable files can contain host-specific values or secrets
+*.tfvars
+!terraform.tfvars.example
+*.tfvars.json
+*.auto.tfvars
+*.auto.tfvars.json
+
+# Talos and Kubernetes credentials
+kubeconfig
+kubeconfig.*
+kubeconfig*.yaml
+talosconfig
+talosconfig.*
+talosconfig*.yaml
+
+# Local Terraform CLI configuration may contain registry credentials
+terraform.rc
+
+# Editor and operating-system files
+.DS_Store
+.idea/
+.vscode/

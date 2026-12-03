@@ -1,0 +1,15 @@
+cluster_name       = "talos-lab"
+talos_version      = "v1.14.7"
+kubernetes_version = "1.37.0"
+
+# Select a private range that does not overlap your LAN, VPN, or existing libvirt networks.
+network_cidr = "192.168.150.0/24"
+
+# Tune these values to the capacity available on the Ubuntu host.
+vcpu            = 4
+memory_mib      = 8192
+system_disk_gib = 80
+
+# Match these IDs to the libvirt-qemu account on the host if they differ from Ubuntu's defaults.
+qemu_uid = "64055"
+qemu_gid = "64055"
