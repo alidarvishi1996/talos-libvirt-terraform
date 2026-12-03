@@ -52,6 +52,7 @@ flowchart LR
 | modules/talos_cluster | Shared Talos secrets, per-role machine configuration, control-plane bootstrap, health check, and kubeconfig. |
 | scripts/preflight.sh | Checks host tools, KVM access, and the Libvirt system connection. |
 | scripts/cache-talos-iso.sh | Downloads and reuses the project-local Talos ISO cache. |
+| scripts/cluster.sh | Starts, gracefully stops, force-stops, or reports the existing cluster VMs without provisioning them. |
 | scripts/manage-libvirt-dhcp-host.sh | Adds or removes the worker DHCP reservation without restarting the active network. |
 | ops/registry/compose.yaml | Runs the local authenticated OCI Registry on the Libvirt bridge. |
 | ops/registry/bootstrap.sh | Creates the Registry CA, TLS certificate, password, and bcrypt htpasswd file. |
@@ -222,6 +223,40 @@ Terraform performs the following sequence:
 7. Waits for control-plane health and retrieves the kubeconfig.
 
 The first apply can take several minutes while the ISO and Kubernetes images are downloaded. Later applies reuse the local ISO cache. Unless the optional local registry mirror is enabled and populated, both nodes need outbound access to the registries hosting their images.
+
+## Start and stop the existing cluster without reprovisioning
+
+Use the project helper to power the existing VMs on or off. It only calls `virsh`; it does not delete VM definitions, disks, Terraform state, or Kubernetes data:
+
+~~~bash
+./scripts/cluster.sh status
+./scripts/cluster.sh down
+./scripts/cluster.sh up
+~~~
+
+`down` asks Talos to shut down the worker first and the control plane second, then waits up to 180 seconds for each VM. If a VM does not respond, retry or use the immediate power-off command:
+
+~~~bash
+./scripts/cluster.sh force-down
+~~~
+
+`force-down` uses `virsh destroy`, which is equivalent to cutting power to those VMs. It preserves their definitions and disks, but use it only when graceful shutdown is stuck because the guest does not get to flush pending writes.
+
+`up` starts the control-plane VM first and then the worker. Talos and Kubernetes start from the existing system disks; Terraform does not reinstall Talos or run bootstrap again. Give the nodes a few minutes, then check them:
+
+~~~bash
+talosctl health
+KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get nodes -o wide
+~~~
+
+For a non-default `cluster_name`, pass it to the helper explicitly:
+
+~~~bash
+CLUSTER_NAME=my-cluster ./scripts/cluster.sh down
+CLUSTER_NAME=my-cluster ./scripts/cluster.sh up
+~~~
+
+Do not use `terraform destroy` to pause the cluster; it removes the VM disks and cluster data. Avoid running `terraform plan` or `terraform apply` while the VMs are intentionally down: the Libvirt configuration declares them as running, and Terraform's Talos resources also need the nodes' APIs during refresh. Run Terraform operations after `./scripts/cluster.sh up` and the nodes have recovered.
 
 ## Optional local OCI registry mirror
 
