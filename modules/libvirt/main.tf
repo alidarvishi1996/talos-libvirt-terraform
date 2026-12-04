@@ -1,11 +1,11 @@
 locals {
-  gateway_ip                        = cidrhost(var.network_cidr, 1)
-  node_ip                           = cidrhost(var.network_cidr, 10)
-  worker_node_ip                    = cidrhost(var.network_cidr, 11)
-  dhcp_start                        = cidrhost(var.network_cidr, 100)
-  dhcp_end                          = cidrhost(var.network_cidr, 200)
+  gateway_ip                        = var.network_gateway_ip
+  node_ip                           = var.control_plane_ip
+  worker_node_ip                    = var.worker_ip
+  dhcp_start                        = var.dhcp_start_ip
+  dhcp_end                          = var.dhcp_end_ip
   prefix                            = tonumber(split("/", var.network_cidr)[1])
-  system_disk_capacity_bytes        = var.system_disk_gib * 1024 * 1024 * 1024
+  system_disk_capacity_bytes        = var.control_plane_system_disk_gib * 1024 * 1024 * 1024
   worker_system_disk_capacity_bytes = var.worker_system_disk_gib * 1024 * 1024 * 1024
 }
 
@@ -19,7 +19,7 @@ resource "libvirt_pool" "this" {
 }
 
 resource "libvirt_network" "this" {
-  name      = "${var.cluster_name}-net"
+  name      = var.network_name
   autostart = true
 
   forward = {
@@ -38,9 +38,9 @@ resource "libvirt_network" "this" {
 
       hosts = [
         {
-          mac  = var.vm_mac_address
+          mac  = var.control_plane_vm_mac_address
           ip   = local.node_ip
-          name = var.cluster_name
+          name = var.control_plane_name
         }
       ]
     }
@@ -65,7 +65,7 @@ resource "terraform_data" "system_disk_spec" {
 }
 
 resource "libvirt_volume" "talos_iso" {
-  name = "${var.cluster_name}-talos.iso"
+  name = "${var.control_plane_name}-talos.iso"
   pool = libvirt_pool.this.name
 
   lifecycle {
@@ -92,7 +92,7 @@ resource "libvirt_volume" "talos_iso" {
 }
 
 resource "libvirt_volume" "system_disk" {
-  name     = "${var.cluster_name}-system.qcow2"
+  name     = "${var.control_plane_name}-system.qcow2"
   pool     = libvirt_pool.this.name
   capacity = local.system_disk_capacity_bytes
 
@@ -115,11 +115,11 @@ resource "libvirt_volume" "system_disk" {
 }
 
 resource "libvirt_domain" "this" {
-  name        = var.cluster_name
+  name        = var.control_plane_name
   type        = "kvm"
-  memory      = var.memory_mib
+  memory      = var.control_plane_memory_mib
   memory_unit = "MiB"
-  vcpu        = var.vcpu
+  vcpu        = var.control_plane_vcpu
 
   # Talos' amd64 userspace requires x86-64-v2 CPU features.
   cpu = {
@@ -206,7 +206,7 @@ resource "libvirt_domain" "this" {
         type = "virtio"
       }
       mac = {
-        address = var.vm_mac_address
+        address = var.control_plane_vm_mac_address
       }
     }]
 
@@ -227,7 +227,7 @@ resource "terraform_data" "worker_system_disk_spec" {
 }
 
 resource "libvirt_volume" "worker_system_disk" {
-  name     = "${var.cluster_name}-worker-system.qcow2"
+  name     = "${var.worker_name}-system.qcow2"
   pool     = libvirt_pool.this.name
   capacity = local.worker_system_disk_capacity_bytes
 
@@ -248,7 +248,7 @@ resource "libvirt_volume" "worker_system_disk" {
 }
 
 resource "libvirt_domain" "worker" {
-  name        = "${var.cluster_name}-worker"
+  name        = var.worker_name
   type        = "kvm"
   memory      = var.worker_memory_mib
   memory_unit = "MiB"
@@ -356,7 +356,7 @@ resource "terraform_data" "worker_dhcp_reservation" {
     libvirt_uri  = var.libvirt_uri
     mac          = var.worker_vm_mac_address
     ip           = local.worker_node_ip
-    hostname     = "${var.cluster_name}-worker"
+    hostname     = var.worker_name
   }
 
   provisioner "local-exec" {

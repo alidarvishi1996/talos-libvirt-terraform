@@ -1,21 +1,44 @@
+# Cluster identity and Talos/Kubernetes versions.
 cluster_name       = "talos-lab"
+control_plane_name = "talos-lab"
+worker_name        = "talos-lab-worker"
 talos_version      = "v1.14.7"
+talos_platform     = "metal"
 kubernetes_version = "1.37.0"
 
-# Select a private range that does not overlap your LAN, VPN, or existing libvirt networks.
-network_cidr = "192.168.150.0/24"
+# Libvirt connection and storage resources.
+libvirt_uri       = "qemu:///system"
+storage_pool_name = "talos-lab"
+storage_pool_path = "/var/lib/libvirt/images/talos-lab"
+network_name      = "talos-lab-net"
 
-# Tune these values to the capacity available on the Ubuntu host.
-vcpu            = 4
-memory_mib      = 8192
-system_disk_gib = 80
+# Network address plan. Each address is calculated as cidrhost(network_cidr, offset).
+network_cidr                 = "192.168.150.0/24"
+gateway_host_offset          = 1
+control_plane_host_offset    = 10
+worker_host_offset           = 11
+dhcp_start_host_offset       = 100
+dhcp_end_host_offset         = 200
 
-# The additional worker defaults to 2 vCPUs, 4 GiB RAM, and a 40 GiB disk.
-worker_vcpu            = 2
-worker_memory_mib      = 4096
-worker_system_disk_gib = 40
-worker_vm_mac_address  = "52:54:00:15:00:11"
+# Stable virtual NIC identities and host-side QEMU file ownership.
+control_plane_vm_mac_address = "52:54:00:15:00:10"
+worker_vm_mac_address        = "52:54:00:15:00:11"
+qemu_uid                     = "64055"
+qemu_gid                     = "991"
 
-# Match these IDs to the libvirt-qemu account on the host if they differ from Ubuntu's defaults.
-qemu_uid = "64055"
-qemu_gid = "64055"
+# VM capacity. Memory uses MiB; disk capacity uses GiB.
+control_plane_vcpu            = 4
+control_plane_memory_mib      = 8192
+control_plane_system_disk_gib = 80
+worker_vcpu                   = 2
+worker_memory_mib             = 4096
+worker_system_disk_gib        = 40
+
+# Talos installation target inside both VMs.
+talos_install_disk = "/dev/vda"
+
+# Keep false for a fresh clone without a prepared local registry.
+# Set true only when the registry is running, populated, and its CA is present.
+registry_mirror_enabled = false
+registry_port           = 5000
+registry_ca_file        = "ops/registry/runtime/certs/ca.crt"

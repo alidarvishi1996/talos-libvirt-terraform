@@ -16,11 +16,16 @@ fail() {
 
 [[ -f "$registry_dir/compose.yaml" ]] || fail "Run this script from the repository root."
 
-for command_name in docker openssl ip grep; do
+for command_name in docker openssl ip awk grep terraform; do
   command -v "$command_name" >/dev/null 2>&1 || fail "Required command not found: $command_name"
 done
 
-ip -o -4 addr show 2>/dev/null | grep -Eq '^[0-9]+: [^ ]+ inet 192\.168\.150\.1/' || fail "No active host interface has address 192.168.150.1. Start talos-lab-net first."
+registry_endpoint="$(terraform output -raw registry_endpoint)" || fail "Could not read Terraform output registry_endpoint. Apply the Libvirt network first."
+registry_bind_address="${registry_endpoint%:*}"
+registry_port="${registry_endpoint##*:}"
+[[ "$registry_port" =~ ^[0-9]+$ ]] && (( 10#$registry_port >= 1 && 10#$registry_port <= 65535 )) || fail "Registry port must be a whole number between 1 and 65535."
+
+ip -o -4 addr show 2>/dev/null | awk -v expected="$registry_bind_address" '{ split($4, address, "/"); if (address[1] == expected) found=1 } END { exit !found }' || fail "No active host interface has address ${registry_bind_address}. Start the Libvirt network first."
 docker info >/dev/null 2>&1 || fail "Docker Engine is unavailable to this user. Check Docker service/socket permissions."
 docker compose version >/dev/null 2>&1 || fail "Docker Compose plugin is required."
 
@@ -38,15 +43,17 @@ if [[ "$certs_complete" != true ]]; then
   done
 
   openssl req -x509 -newkey rsa:4096 -sha256 -days 3650 -nodes -subj "/CN=Talos Lab Registry CA" -keyout "$certs_dir/ca.key" -out "$certs_dir/ca.crt"
-  openssl req -new -newkey rsa:3072 -nodes -sha256 -subj "/CN=192.168.150.1" -keyout "$certs_dir/registry.key" -out "$certs_dir/registry.csr"
-  cat > "$certs_dir/registry.ext" <<'EXT'
+  openssl req -new -newkey rsa:3072 -nodes -sha256 -subj "/CN=${registry_bind_address}" -keyout "$certs_dir/registry.key" -out "$certs_dir/registry.csr"
+  cat > "$certs_dir/registry.ext" <<EXT
 basicConstraints=critical,CA:FALSE
 keyUsage=critical,digitalSignature,keyEncipherment
 extendedKeyUsage=serverAuth
-subjectAltName=IP:192.168.150.1
+subjectAltName=IP:${registry_bind_address}
 EXT
   openssl x509 -req -in "$certs_dir/registry.csr" -CA "$certs_dir/ca.crt" -CAkey "$certs_dir/ca.key" -CAcreateserial -out "$certs_dir/registry.crt" -days 825 -sha256 -extfile "$certs_dir/registry.ext"
   rm -f "$certs_dir/registry.csr" "$certs_dir/registry.ext" "$certs_dir/ca.srl"
+elif ! openssl x509 -in "$certs_dir/registry.crt" -noout -ext subjectAltName | grep -Fq "IP Address:${registry_bind_address}"; then
+  fail "The existing Registry certificate does not cover ${registry_bind_address}. Back up the runtime directory, rotate the registry certificate, then reapply the Talos mirror configuration."
 fi
 
 chmod 600 "$certs_dir/ca.key" "$certs_dir/registry.key"
@@ -69,5 +76,12 @@ printf '%s\n' "$REGISTRY_PASSWORD" | docker run --rm -i --entrypoint htpasswd ht
 mv "$temporary_htpasswd" "$auth_dir/htpasswd"
 chmod 600 "$credentials_file" "$auth_dir/htpasswd"
 
+cat > "$runtime_dir/compose.env" <<EOF
+REGISTRY_BIND_ADDRESS=${registry_bind_address}
+REGISTRY_PORT=${registry_port}
+EOF
+chmod 600 "$runtime_dir/compose.env"
+
 printf 'Registry TLS and authentication files are ready under %s.\n' "$runtime_dir"
 printf 'Credentials are stored locally in %s (ignored by Git).\n' "$credentials_file"
+printf 'Compose endpoint is %s:%s.\n' "$registry_bind_address" "$registry_port"

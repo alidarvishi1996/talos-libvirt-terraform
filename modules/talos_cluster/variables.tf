@@ -2,6 +2,16 @@ variable "cluster_name" {
   type = string
 }
 
+variable "control_plane_name" {
+  description = "Hostname assigned to the control-plane Talos machine and Kubernetes node."
+  type        = string
+}
+
+variable "worker_name" {
+  description = "Hostname assigned to the worker Talos machine and Kubernetes node."
+  type        = string
+}
+
 variable "installer_image" {
   description = "Talos Image Factory installer image used to install Talos to the VM disk."
   type        = string
@@ -44,6 +54,11 @@ variable "worker_system_disk_generation" {
 
 variable "talos_version" {
   type = string
+}
+
+variable "talos_install_disk" {
+  description = "Block device on each VM where Talos should install."
+  type        = string
 }
 
 variable "registry_mirror_enabled" {

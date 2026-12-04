@@ -1,10 +1,9 @@
 services:
   registry:
     image: registry:3
-    container_name: talos-lab-registry
     restart: unless-stopped
     ports:
-      - "192.168.150.1:5000:5000"
+      - "${REGISTRY_BIND_ADDRESS:?Run ops/registry/bootstrap.sh first}:${REGISTRY_PORT:?Run ops/registry/bootstrap.sh first}:5000"
     environment:
       REGISTRY_HTTP_ADDR: 0.0.0.0:5000
       REGISTRY_HTTP_TLS_CERTIFICATE: /certs/registry.crt

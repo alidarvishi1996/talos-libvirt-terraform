@@ -1,83 +1,103 @@
 # Local Talos image registry
 
-This Compose service runs CNCF Distribution Registry on the Ubuntu KVM host. It binds only to the existing Libvirt bridge address, 192.168.150.1:5000, so Talos VMs on talos-lab-net can reach it without exposing the registry on the host's LAN interfaces.
+This Compose service runs CNCF Distribution Registry on the Ubuntu KVM host. It binds to the Libvirt gateway address and port calculated from the root Terraform inputs, so guests on that private network can reach it without publishing the Registry on the host's LAN interfaces.
 
-This is a private, pre-populated image store, not a pull-through cache. It serves only images that have been pushed into it. The root [README](../../README.md) contains the full end-to-end runbook for installing Docker, populating the registry from images already in the host Docker store, applying the Talos mirror configuration, verifying a pull from a node, and joining the worker.
+The Registry is an authenticated image store, not a pull-through cache. It serves only images that have been pushed into it. The root [README](../../README.md) contains the full image-copy and mirror-verification procedure.
 
-The registry uses persistent data under runtime/data, TLS from a local CA, and bcrypt htpasswd authentication. The runtime directory contains private keys, credentials, and image layers; it is ignored by the repository's .gitignore.
+Registry layers, TLS keys, and credentials are stored under `runtime/`. That directory is ignored by Git and is separate from Terraform-managed infrastructure. `terraform destroy` removes the Libvirt network and VMs, but leaves the Registry files on the host.
 
-## Start the registry
+## Start the Registry
 
-Run these commands from the repository root. The Libvirt network must be active first:
+Run the following from the repository root. After a full `terraform destroy`, first recreate the network so the Registry can bind to its gateway:
 
-~~~bash
-virsh -c qemu:///system net-info talos-lab-net
-~~~
-
-If the network is inactive, start it:
+If `registry_mirror_enabled` is already `true` in `terraform.tfvars`, Terraform still validates the Registry credentials for this targeted apply. Load them before running Terraform. If this is a fresh setup without the CA yet, keep the example value `false` until after the network and Registry have been prepared.
 
 ~~~bash
-virsh -c qemu:///system net-start talos-lab-net
+source ops/registry/runtime/credentials.env
+export TF_VAR_registry_username="$REGISTRY_USERNAME"
+export TF_VAR_registry_password="$REGISTRY_PASSWORD"
 ~~~
 
-Generate a local CA, a server certificate for 192.168.150.1, and a random registry password:
+Then recreate the network:
+
+~~~bash
+terraform init
+terraform apply -target=module.libvirt.libvirt_network.this
+~~~
+
+The targeted apply can also resolve or download the ISO cache because the Libvirt module depends on it. It does not create the virtual machines or bootstrap Kubernetes. Read the endpoint values Terraform calculated:
+
+~~~bash
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+network_name="$(terraform output -raw network_name)"
+registry="$(terraform output -raw registry_endpoint)"
+virsh -c "$libvirt_uri" net-info "$network_name"
+~~~
+
+Create or reuse the local CA, Registry certificate, credentials, and Compose environment file:
 
 ~~~bash
 bash ops/registry/bootstrap.sh
 ~~~
 
-The script uses the Docker image httpd:2 to generate the bcrypt password file if it is not already in the host Docker store. Compose uses registry:3 and downloads it on the first start only if it is not already available locally.
+The script reads `registry_endpoint` from Terraform output. It reuses complete existing certificates and credentials; if the address changes, it stops when the certificate SAN does not cover the new gateway. It then writes the bind address and port into the ignored `runtime/compose.env` file.
 
-Install the local CA where the Linux Docker Engine looks for registry trust roots:
-
-~~~bash
-sudo install -d -m 0755 /etc/docker/certs.d/192.168.150.1:5000
-sudo install -m 0644 ops/registry/runtime/certs/ca.crt /etc/docker/certs.d/192.168.150.1:5000/ca.crt
-~~~
-
-Start the registry:
+Install the CA into Docker Engine's trust directory, then start the service using the generated Compose environment:
 
 ~~~bash
-docker compose -f ops/registry/compose.yaml up -d
-docker compose -f ops/registry/compose.yaml ps
+registry="$(terraform output -raw registry_endpoint)"
+sudo install -d -m 0755 "/etc/docker/certs.d/$registry"
+sudo install -m 0644 ops/registry/runtime/certs/ca.crt "/etc/docker/certs.d/$registry/ca.crt"
+docker compose --env-file ops/registry/runtime/compose.env -f ops/registry/compose.yaml up -d --force-recreate
+docker compose --env-file ops/registry/runtime/compose.env -f ops/registry/compose.yaml ps
 ~~~
 
-Sign in from the host without putting the password in shell history:
+Check the HTTPS endpoint. An unauthenticated `401 Unauthorized` is expected because the Registry requires credentials:
+
+~~~bash
+registry="$(terraform output -raw registry_endpoint)"
+curl --cacert ops/registry/runtime/certs/ca.crt -i "https://$registry/v2/"
+~~~
+
+Authenticate without putting the password in shell history:
 
 ~~~bash
 source ops/registry/runtime/credentials.env
-printf '%s' "$REGISTRY_PASSWORD" | docker login 192.168.150.1:5000 --username "$REGISTRY_USERNAME" --password-stdin
+registry="$(terraform output -raw registry_endpoint)"
+printf '%s' "$REGISTRY_PASSWORD" | docker login "$registry" --username "$REGISTRY_USERNAME" --password-stdin
 unset REGISTRY_PASSWORD
 ~~~
 
-The credentials file and the htpasswd hash are local-only. Do not copy the runtime directory into Git. When `registry_mirror_enabled=true`, Terraform passes the registry CA certificate and username/password to Talos through its generated machine configuration. Terraform state can contain rendered configuration and credentials; keep it private and out of Git.
+The helper needs Docker Engine and Compose, OpenSSL, `ip` from `iproute2`, `awk`, and `grep`. It invokes Docker as the current user. See the Docker post-installation instructions in the root README if the account cannot access the Docker socket.
 
-## Check and manage it
+## Configure Talos to use it
 
-Confirm the TLS endpoint responds with an authentication challenge:
+Before a full Terraform apply with the mirror enabled, make sure the Registry is running, its CA exists at `ops/registry/runtime/certs/ca.crt`, and all required images have been pushed. Set this in the ignored `terraform.tfvars`:
 
-~~~bash
-curl --cacert ops/registry/runtime/certs/ca.crt -i https://192.168.150.1:5000/v2/
+~~~hcl
+registry_mirror_enabled = true
 ~~~
 
-An unauthenticated 401 response is expected. Docker login should succeed with the local credentials.
-
-View logs:
+Keep the credentials in the environment rather than the tfvars file:
 
 ~~~bash
-docker compose -f ops/registry/compose.yaml logs --tail 100 registry
+source ops/registry/runtime/credentials.env
+export TF_VAR_registry_username="$REGISTRY_USERNAME"
+export TF_VAR_registry_password="$REGISTRY_PASSWORD"
+terraform plan
 ~~~
 
-Registry data persists in runtime/data across container restarts and Compose down/up. Do not use docker compose down -v for routine restarts; it can delete registry data if the storage model changes.
+The Registry endpoint is calculated from `network_cidr`, `gateway_host_offset`, and `registry_port`; it is not an independently configured Terraform variable. Terraform adds mirror rules for `factory.talos.dev`, `ghcr.io`, and `registry.k8s.io`, with the local CA and Basic Auth credentials. `skipFallback` is enabled, so a missing local image fails rather than silently pulling from the public source.
 
-## Network and trust notes
+## Persistence and network changes
 
-- The certificate is valid for IP 192.168.150.1. If the Libvirt subnet changes, update the Compose bind address, bootstrap certificate SAN, Docker trust directory, and Talos mirror endpoint together.
-- Docker Engine uses /etc/docker/certs.d/192.168.150.1:5000/ca.crt for registry trust. Rootless Docker uses its user-specific certs.d directory instead.
-- If Docker still reports an unknown CA after installing the certificate, restart Docker Engine when it is safe to do so and retry docker login.
-- Terraform configures Talos to mirror `factory.talos.dev`, `ghcr.io`, and `registry.k8s.io` through this registry when `registry_mirror_enabled=true`. The configured `skipFallback` behavior makes a missing mirrored image fail instead of silently falling back to the public source.
-- Image paths and tags are preserved after the registry host. For example, `registry.k8s.io/etcd:v3.7.4` is stored as `192.168.150.1:5000/etcd:v3.7.4`.
-- `docker.io` and other registries are not mirrored by the current Talos configuration. Workloads using those sources need an explicit local image reference or an additional mirror configuration and matching images in this registry.
+- Registry data persists in `runtime/data` across container restarts and Compose down/up. Do not use `docker compose down -v` for routine stops.
+- To restart it, use the same `--env-file` and Compose file arguments shown above.
+- Keep `runtime/` backed up if you need to preserve image layers and the Registry's TLS identity.
+- If you change the network CIDR or gateway offset, bootstrap will detect the changed endpoint. Back up `runtime/`, rotate the Registry certificate so its IP SAN matches the new gateway, reinstall the CA in Docker's trust directory, and apply the new CA and endpoint to Talos.
+- Docker Engine uses `/etc/docker/certs.d/<registry-host:port>/ca.crt`; rootless Docker uses its user-specific certificate directory.
+- Image paths and tags are preserved after the Registry endpoint. For example, `registry.k8s.io/etcd:<tag>` is stored as `<registry_endpoint>/etcd:<tag>`.
+- `docker.io` and other upstream hosts are not mirrored by the current Talos configuration.
 
 ## References
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 action="${1:?Usage: manage-libvirt-dhcp-host.sh ensure|remove}"
-libvirt_uri="${LIBVIRT_URI:-qemu:///system}"
+libvirt_uri="${LIBVIRT_URI:?LIBVIRT_URI is required}"
 network="${LIBVIRT_NETWORK:?LIBVIRT_NETWORK is required}"
 mac="${WORKER_MAC:?WORKER_MAC is required}"
 ip="${WORKER_IP:?WORKER_IP is required}"

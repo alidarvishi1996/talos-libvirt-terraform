@@ -1,12 +1,12 @@
 # Talos Linux Kubernetes on KVM/libvirt with Terraform
 
-Terraform configuration for provisioning Talos Linux Kubernetes infrastructure on an Ubuntu host using KVM and Libvirt. The baseline topology has one schedulable control-plane node and one worker node.
+Terraform configuration for provisioning Talos Linux Kubernetes infrastructure on an Ubuntu host using KVM and Libvirt. The included topology has one schedulable control-plane node and one worker. Names, versions, network addresses, VM sizing, storage, and Registry settings are explicit inputs in `terraform.tfvars`.
 
 The configuration uses the official Talos Terraform provider and the Libvirt provider. It does not use VMware, VirtualBox, or Vagrant.
 
 ## Current deployment
 
-The baseline creates two Talos VMs on the same private Libvirt network. `talos-lab` at `192.168.150.10` is the control-plane node and remains schedulable for workloads. `talos-lab-worker` at `192.168.150.11` joins it as a worker. The control-plane scheduling taint is removed in the generated configuration.
+The example configuration creates two Talos VMs on the same private Libvirt network. Its sample names are `talos-lab` and `talos-lab-worker`, with addresses `192.168.150.10` and `192.168.150.11`. The control-plane node remains schedulable for workloads. Change these values in `terraform.tfvars`; the Terraform configuration derives node IPs from the network CIDR and host offsets. The control-plane scheduling taint is removed in the generated configuration.
 
 This is a lab and learning setup, not a highly available production cluster. It has only one control-plane/etcd member; the worker does not provide control-plane redundancy. The VMs use a private Libvirt NAT network, so their APIs and workloads are not exposed directly to the LAN. Talos has no SSH shell; use `talosctl` for the Talos API and `kubectl` for Kubernetes.
 
@@ -15,7 +15,7 @@ This is a lab and learning setup, not a highly available production cluster. It 
 - A Talos Image Factory schematic with serial boot logging enabled.
 - A Talos ISO download cache under the project-local .cache directory.
 - A Libvirt storage pool and private NAT network with stable DHCP reservations for both nodes.
-- An 80 GiB control-plane disk and a 40 GiB worker disk, with two headless KVM virtual machines.
+- Configurable control-plane and worker disks and two headless KVM virtual machines.
 - Shared Talos machine secrets and generated control-plane and worker configurations.
 - Talos installation on both nodes, Kubernetes bootstrap on the control plane only, cluster health checks, and kubeconfig retrieval.
 
@@ -29,8 +29,8 @@ flowchart LR
     TF --> TP[Talos provider]
     LP --> HOST[Ubuntu host: KVM and Libvirt]
     HOST --> NET[Private NAT network]
-    NET --> CP[Talos control plane<br/>192.168.150.10]
-    NET --> WK[Talos worker<br/>192.168.150.11]
+    NET --> CP[Talos control plane<br/>address from terraform.tfvars]
+    NET --> WK[Talos worker<br/>address from terraform.tfvars]
     CP --> K8S[Kubernetes control plane]
     CP --> WORKLOADS[Schedulable workloads]
     WK --> WORKLOADS
@@ -70,7 +70,7 @@ The configuration pins these stable provider releases:
 | Talos Linux | v1.14.7 |
 | Kubernetes | 1.37.0 |
 
-The Kubernetes version is explicitly passed to the Talos machine-configuration data source. The default matches the version observed on the running cluster. Change Talos and Kubernetes versions together only after checking the Talos release compatibility information.
+The Kubernetes version is explicitly passed to the Talos machine-configuration data source. Set both Talos and Kubernetes versions in `terraform.tfvars`; change them together only after checking Talos release compatibility.
 
 The provider lock file, .terraform.lock.hcl, is committed so Terraform uses the selected provider builds and checksums consistently.
 
@@ -152,7 +152,7 @@ docker info
 
 Membership in the `docker` group grants root-equivalent access to the host; only add a trusted account. See [Docker Engine on Ubuntu](https://docs.docker.com/engine/install/ubuntu/) and [Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/).
 
-The default QEMU UID and GID are 64055. Check the actual account on the host before applying:
+The example `terraform.tfvars` records UID `64055` and GID `991` from the Ubuntu host used for this lab. Check the actual account on your own host before applying:
 
 ~~~bash
 id -u libvirt-qemu
@@ -163,33 +163,42 @@ If either value differs, set qemu_uid and qemu_gid in terraform.tfvars. Both VM 
 
 ## Configure the deployment
 
-Create your local variable file:
+`variables.tf` declares the inputs Terraform accepts. The required deployment inputs have no `default`, so Terraform cannot silently choose names, addresses, VM sizes, or versions. `terraform.tfvars` supplies the values for your machine. The example file is a template; copy it once and edit the local copy:
 
 ~~~bash
-cp terraform.tfvars.example terraform.tfvars
+cp -n terraform.tfvars.example terraform.tfvars
 ~~~
 
-Review the values before provisioning:
+The example values reproduce the two-node lab described here. These are sample values, not Terraform defaults. The real local `terraform.tfvars` is ignored by Git.
 
-| Variable | Default | Notes |
+| Group | Required variables | What they control |
 | --- | --- | --- |
-| cluster_name | talos-lab | Names the cluster and Libvirt resources. |
-| talos_version | v1.14.7 | Talos release for the boot ISO and installer. |
-| kubernetes_version | 1.37.0 | Kubernetes component version in generated machine configuration. |
-| network_cidr | 192.168.150.0/24 | Must not overlap your LAN, VPN, or another Libvirt network. |
-| vcpu | 4 | Virtual CPU count. |
-| memory_mib | 8192 | VM memory in MiB. |
-| system_disk_gib | 80 | Virtual qcow2 disk capacity. |
-| worker_vcpu | 2 | Worker virtual CPU count. |
-| worker_memory_mib | 4096 | Worker memory in MiB. |
-| worker_system_disk_gib | 40 | Worker qcow2 disk capacity. |
-| worker_vm_mac_address | 52:54:00:15:00:11 | Stable worker MAC address. |
-| storage_pool_path | /var/lib/libvirt/images/talos-lab | Host directory for the ISO volume and system disk. |
-| libvirt_uri | qemu:///system | Recommended system Libvirt connection on Ubuntu. |
+| Identity and versions | `cluster_name`, `control_plane_name`, `worker_name`, `talos_version`, `talos_platform`, `kubernetes_version` | Kubernetes cluster name, both VM/Talos hostnames, and pinned image/software versions. |
+| Libvirt and storage | `libvirt_uri`, `storage_pool_name`, `storage_pool_path`, `network_name` | Which Libvirt connection, storage pool, host directory, and virtual network Terraform manages. |
+| Network plan | `network_cidr`, `gateway_host_offset`, `control_plane_host_offset`, `worker_host_offset`, `dhcp_start_host_offset`, `dhcp_end_host_offset` | One subnet plus host offsets. Terraform calculates each IPv4 address with `cidrhost`; node reservations must be outside the DHCP range. |
+| Node identity | `control_plane_vm_mac_address`, `worker_vm_mac_address` | Stable virtual NIC MACs used by Libvirt's DHCP reservations. |
+| Host file access | `qemu_uid`, `qemu_gid` | Numeric UID and GID that must own VM disks and the shared ISO so QEMU can read them. Read these from the Ubuntu host. |
+| Control-plane capacity | `control_plane_vcpu`, `control_plane_memory_mib`, `control_plane_system_disk_gib` | Control-plane VM CPU, RAM in MiB, and persistent disk size in GiB. |
+| Worker capacity | `worker_vcpu`, `worker_memory_mib`, `worker_system_disk_gib` | Worker VM CPU, RAM in MiB, and persistent disk size in GiB. |
+| Install media | `talos_install_disk` | Guest block device where Talos installs, such as `/dev/vda`. |
+| Optional image mirror | `registry_mirror_enabled`, `registry_port`, `registry_ca_file` | Whether Talos routes its supported upstream registries through the local Registry, its port, and the CA file path. |
 
-The control plane and worker receive reserved addresses at offsets 10 and 11 in the configured subnet. With the default network, they use `192.168.150.10` and `192.168.150.11`; the gateway is `192.168.150.1`. The DHCP dynamic range is `.100` through `.200`.
+When `registry_mirror_enabled = true`, also provide `TF_VAR_registry_username` and `TF_VAR_registry_password` in the shell that runs Terraform. The credentials are optional when the mirror is disabled and are deliberately not stored in `terraform.tfvars`.
 
-The root module validates common inputs. Keep both system disks on a path that Libvirt can access and make sure the Ubuntu host has enough free disk space and memory for both guests. The defaults allocate 8 GiB to the control plane and 4 GiB to the worker.
+For example, the address settings below produce gateway `192.168.150.1`, control-plane `192.168.150.10`, and worker `192.168.150.11` from the sample CIDR. If you change `network_cidr`, choose valid, non-overlapping offsets for the gateway, both nodes, and DHCP range. The input validations reject common conflicts and invalid sizes.
+
+The input flow is: a `variable` block declares and validates an input; `terraform.tfvars` assigns a value to that input; root `main.tf` reads it as `var.name`; module arguments pass it into the relevant module; resources and data sources use it. Outputs expose calculated values such as node IPs and the Registry endpoint. For example, `control_plane_name = "cp-01"` in `terraform.tfvars` becomes `var.control_plane_name`, then the Libvirt domain name and Talos DHCP hostname.
+
+Terraform automatically loads `terraform.tfvars`, so ordinary commands need no `-var-file` option:
+
+~~~hcl
+control_plane_name = "cp-01"
+worker_name        = "worker-01"
+~~~
+
+Save those lines in your local `terraform.tfvars`, then run `terraform plan` to preview the effect. Names and addresses are part of resource identity; with existing infrastructure, changing them can replace VMs or networking. Review the plan before applying.
+
+Before applying, make sure the storage path is accessible to Libvirt and the Ubuntu host has enough free disk space and memory for both VMs.
 
 ## Initialize and review
 
@@ -206,6 +215,8 @@ Review the plan before applying. On a fresh deployment it should include the Lib
 
 ## Provision the cluster
 
+If the Registry mirror is enabled in `terraform.tfvars`, complete the Registry setup and image-push steps before the full apply. After a full destroy, the Registry guide first recreates the Libvirt network so Docker can bind to the gateway. Confirm that the Registry is reachable and contains the installer and Kubernetes images before proceeding; Talos is configured with `skipFallback = true`.
+
 Apply the reviewed plan:
 
 ~~~bash
@@ -217,7 +228,7 @@ Terraform performs the following sequence:
 1. Creates the Talos Image Factory schematic and resolves the official ISO and installer URLs.
 2. Downloads the ISO into `.cache` if it is not already cached, then uploads the cached file once into the Libvirt pool. Both VMs attach this ISO.
 3. Creates separate qcow2 system disks and KVM VMs with host CPU passthrough, serial consoles, stable MAC addresses, and boot order that falls back from each empty disk to the shared ISO.
-4. Starts both VMs and reserves `192.168.150.10` for the control plane and `192.168.150.11` for the worker.
+4. Starts both VMs and reserves the calculated control-plane and worker addresses.
 5. Applies the control-plane configuration and installs Talos to `/dev/vda`.
 6. Bootstraps Kubernetes on the control plane, then applies the worker configuration. The worker joins the existing cluster; it is not bootstrapped separately.
 7. Waits for control-plane health and retrieves the kubeconfig.
@@ -226,7 +237,7 @@ The first apply can take several minutes while the ISO and Kubernetes images are
 
 ## Start and stop the existing cluster without reprovisioning
 
-Use the project helper to power the existing VMs on or off. It only calls `virsh`; it does not delete VM definitions, disks, Terraform state, or Kubernetes data:
+Use the project helper to power the existing VMs on or off. It reads the domain names and Libvirt URI from Terraform outputs (or accepts the override environment variables shown by `--help`). It only calls `virsh`; it does not delete VM definitions, disks, Terraform state, or Kubernetes data:
 
 ~~~bash
 ./scripts/cluster.sh status
@@ -249,44 +260,45 @@ talosctl health
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get nodes -o wide
 ~~~
 
-For a non-default `cluster_name`, pass it to the helper explicitly:
-
-~~~bash
-CLUSTER_NAME=my-cluster ./scripts/cluster.sh down
-CLUSTER_NAME=my-cluster ./scripts/cluster.sh up
-~~~
-
 Do not use `terraform destroy` to pause the cluster; it removes the VM disks and cluster data. Avoid running `terraform plan` or `terraform apply` while the VMs are intentionally down: the Libvirt configuration declares them as running, and Terraform's Talos resources also need the nodes' APIs during refresh. Run Terraform operations after `./scripts/cluster.sh up` and the nodes have recovered.
+
+If you intentionally run `terraform destroy`, Terraform removes the VM disks, network, and cluster data. Reapplying creates new nodes and bootstraps a new cluster; it is not a power-on operation. The local Docker Registry and its data under `ops/registry/runtime/` are separate from Terraform and remain on the host. When using the Registry mirror, recreate the Libvirt network and start the Registry before the full apply; see the Registry setup below.
 
 ## Optional local OCI registry mirror
 
 The optional Registry is a local image store, not a pull-through cache. It does not fetch a missing image from Docker Hub, GHCR, or another upstream registry. You copy the image references that the nodes need into it once; Talos then asks this Registry for those images. This keeps future node joins from downloading mirrored images from public registries. The Ubuntu host still needs Internet access for Terraform's Image Factory requests and for an ISO that is not already in `.cache`.
 
-The Talos configuration mirrors these upstream registry hosts to `https://192.168.150.1:5000`:
+The Talos configuration mirrors these upstream registry hosts to the Registry endpoint calculated from `network_cidr`, `gateway_host_offset`, and `registry_port`. Read the current endpoint from Terraform instead of copying an IP into commands:
 
 | Upstream host | Example source image | Local Registry reference |
 | --- | --- | --- |
-| `factory.talos.dev` | `factory.talos.dev/metal-installer/<schematic>:v1.14.7` | `192.168.150.1:5000/metal-installer/<schematic>:v1.14.7` |
-| `ghcr.io` | `ghcr.io/siderolabs/kubelet:v1.37.0` | `192.168.150.1:5000/siderolabs/kubelet:v1.37.0` |
-| `registry.k8s.io` | `registry.k8s.io/kube-proxy:v1.37.0` | `192.168.150.1:5000/kube-proxy:v1.37.0` |
+| `factory.talos.dev` | `factory.talos.dev/metal-installer/<schematic>:<tag>` | `<registry_endpoint>/metal-installer/<schematic>:<tag>` |
+| `ghcr.io` | `ghcr.io/siderolabs/kubelet:<tag>` | `<registry_endpoint>/siderolabs/kubelet:<tag>` |
+| `registry.k8s.io` | `registry.k8s.io/kube-proxy:<tag>` | `<registry_endpoint>/kube-proxy:<tag>` |
 
 Repository paths and tags remain the same after the upstream hostname is removed. `docker.io` and other registry hosts are not mirrored by the current Talos configuration. A Pod's `image:` and `imageID:` continue to show its canonical upstream name even when containerd downloads it from the local mirror.
 
 ### 1. Start Docker Registry on the Libvirt bridge
 
-The Compose service binds to `192.168.150.1:5000`, the gateway address of the default `talos-lab-net` network. Start the Terraform-managed network before creating the service:
+After a full `terraform destroy`, the virtual network no longer exists. Recreate only the network first so the Registry can bind to its gateway. This is a one-time network bootstrap step; because the Libvirt module depends on the cached ISO, Terraform may also resolve/download that ISO cache. It does not create the VMs or bootstrap Kubernetes:
+
+If `registry_mirror_enabled = true` in `terraform.tfvars`, export the Registry username and password from `ops/registry/runtime/credentials.env` before running this targeted apply. If the CA has not been generated yet on a fresh checkout, leave the example setting `false` until the network and Registry are ready; then change it to `true` for the full cluster apply.
 
 ~~~bash
-virsh -c qemu:///system net-info talos-lab-net
+terraform init
+terraform apply -target=module.libvirt.libvirt_network.this
 ~~~
 
-If the network exists but is inactive, start it:
+Get the names and endpoint from the outputs and check that the network is active:
 
 ~~~bash
-virsh -c qemu:///system net-start talos-lab-net
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+network_name="$(terraform output -raw network_name)"
+registry="$(terraform output -raw registry_endpoint)"
+virsh -c "$libvirt_uri" net-info "$network_name"
 ~~~
 
-Generate the local CA, a server certificate with an IP SAN for `192.168.150.1`, a random Registry password, and the bcrypt `htpasswd` entry:
+Generate a local CA, a server certificate for the calculated gateway IP, a random Registry password, and the bcrypt `htpasswd` entry:
 
 ~~~bash
 bash ops/registry/bootstrap.sh
@@ -303,28 +315,31 @@ sudo apt install -y openssl iproute2 grep
 Trust the local CA in Docker Engine before logging in or pushing images:
 
 ~~~bash
-sudo install -d -m 0755 /etc/docker/certs.d/192.168.150.1:5000
-sudo install -m 0644 ops/registry/runtime/certs/ca.crt /etc/docker/certs.d/192.168.150.1:5000/ca.crt
+registry="$(terraform output -raw registry_endpoint)"
+sudo install -d -m 0755 "/etc/docker/certs.d/$registry"
+sudo install -m 0644 ops/registry/runtime/certs/ca.crt "/etc/docker/certs.d/$registry/ca.crt"
 ~~~
 
 Start the service and check its status:
 
 ~~~bash
-docker compose -f ops/registry/compose.yaml up -d
-docker compose -f ops/registry/compose.yaml ps
+docker compose --env-file ops/registry/runtime/compose.env -f ops/registry/compose.yaml up -d --force-recreate
+docker compose --env-file ops/registry/runtime/compose.env -f ops/registry/compose.yaml ps
 ~~~
 
 Check that the HTTPS Registry API answers. An unauthenticated `401 Unauthorized` is expected because the service requires credentials:
 
 ~~~bash
-curl --cacert ops/registry/runtime/certs/ca.crt -i https://192.168.150.1:5000/v2/
+registry="$(terraform output -raw registry_endpoint)"
+curl --cacert ops/registry/runtime/certs/ca.crt -i "https://$registry/v2/"
 ~~~
 
 Authenticate without placing the password in shell history:
 
 ~~~bash
 source ops/registry/runtime/credentials.env
-printf '%s' "$REGISTRY_PASSWORD" | docker login 192.168.150.1:5000 --username "$REGISTRY_USERNAME" --password-stdin
+registry="$(terraform output -raw registry_endpoint)"
+printf '%s' "$REGISTRY_PASSWORD" | docker login "$registry" --username "$REGISTRY_USERNAME" --password-stdin
 ~~~
 
 The Registry persists image layers in `ops/registry/runtime/data`. Its CA private key, server private key, generated password, and `htpasswd` file are stored under `ops/registry/runtime/`; that entire directory is ignored by Git. Do not delete it if you want to keep the local images and registry identity. The Registry binds only to the Libvirt bridge address, so it is reachable by guests on that network and is not published on the host's LAN addresses.
@@ -339,12 +354,13 @@ If you opened a new terminal since the Registry login, authenticate there before
 
 ~~~bash
 source ops/registry/runtime/credentials.env
-printf '%s' "$REGISTRY_PASSWORD" | docker login 192.168.150.1:5000 --username "$REGISTRY_USERNAME" --password-stdin
+registry="$(terraform output -raw registry_endpoint)"
+printf '%s' "$REGISTRY_PASSWORD" | docker login "$registry" --username "$REGISTRY_USERNAME" --password-stdin
 ~~~
 
 ~~~bash
 set -euo pipefail
-registry="192.168.150.1:5000"
+registry="$(terraform output -raw registry_endpoint)"
 installer_image="$(terraform output -raw installer_image)"
 
 images=(
@@ -380,16 +396,14 @@ done
 
 Successful `docker push` output includes a digest for each image. The local Registry stores these as repositories such as `metal-installer/<schematic>`, `siderolabs/flannel`, `coredns/coredns`, and `kube-proxy`. Host utility images such as `httpd:2`, `registry:3`, `nginx:alpine`, or unrelated application images are not part of this node image set unless a workload needs them.
 
-The endpoint and TLS certificate in this runbook are tied to the default `192.168.150.0/24` network. If you change the subnet, update the Compose bind address, the bootstrap script's expected gateway address, the certificate SAN, the Docker trust directory, and Terraform's `registry_endpoint` together.
+The endpoint is derived from the configured network gateway and Registry port. If you change the subnet or gateway offset, rerun the bootstrap script. It stops if the existing certificate does not include the new gateway IP; rotate the certificate, update Docker's trust directory, and reconfigure Talos with the new CA before using the new endpoint. The script writes the Compose bind address and port to the ignored `ops/registry/runtime/compose.env` file.
 
 ### 3. Configure both Talos nodes to use the Registry
 
-The root Terraform module reads the CA from `ops/registry/runtime/certs/ca.crt`. Supply the generated Registry credentials as environment variables so they are not written into `terraform.tfvars`:
+The root Terraform module reads the CA from `ops/registry/runtime/certs/ca.crt`. Set `registry_mirror_enabled = true` in `terraform.tfvars`, then supply the generated Registry credentials as environment variables so they are not written into that file:
 
 ~~~bash
 source ops/registry/runtime/credentials.env
-export TF_VAR_registry_mirror_enabled=true
-export TF_VAR_registry_endpoint=192.168.150.1:5000
 export TF_VAR_registry_username="$REGISTRY_USERNAME"
 export TF_VAR_registry_password="$REGISTRY_PASSWORD"
 test -s ops/registry/runtime/certs/ca.crt
@@ -415,18 +429,21 @@ terraform output -raw kubeconfig > kubeconfig.yaml
 terraform output -raw talosconfig > talosconfig.yaml
 chmod 600 kubeconfig.yaml talosconfig.yaml
 export TALOSCONFIG="$PWD/talosconfig.yaml"
-talosctl -n 192.168.150.10 image pull 192.168.150.1:5000/pause:3.10.2 --namespace cri
-talosctl -n 192.168.150.10 image list --namespace cri | grep '192.168.150.1:5000/pause'
+control_plane_ip="$(terraform output -raw node_ip)"
+registry="$(terraform output -raw registry_endpoint)"
+talosctl -n "$control_plane_ip" image pull "$registry/pause:3.10.2" --namespace cri
+talosctl -n "$control_plane_ip" image list --namespace cri | grep -F "$registry/pause"
 ~~~
 
 Then test the actual upstream mirror mapping from the worker. `Always` makes kubelet resolve the manifest on every start even if the image layers are already cached. The Pod still declares the upstream `registry.k8s.io` reference; containerd should request its manifest from the local Registry:
 
 ~~~bash
+worker_name="$(terraform output -raw worker_name)"
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl run registry-mirror-check \\
   --image=registry.k8s.io/pause:3.10.2 \\
   --image-pull-policy=Always \\
   --restart=Never \\
-  --overrides='{"spec":{"nodeName":"talos-lab-worker"}}'
+  --overrides="{\"spec\":{\"nodeName\":\"$worker_name\"}}"
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl wait --for=condition=Ready pod/registry-mirror-check --timeout=120s
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get pod registry-mirror-check -o wide
 ~~~
@@ -434,7 +451,7 @@ KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get pod registry-mirror-check -o wide
 While the test runs, inspect the Registry access logs on the host:
 
 ~~~bash
-docker compose -f ops/registry/compose.yaml logs --since=10m registry | grep -E 'pause|/v2/'
+docker compose --env-file ops/registry/runtime/compose.env -f ops/registry/compose.yaml logs --since=10m registry | grep -E 'pause|/v2/'
 ~~~
 
 Look for a manifest request for `/v2/pause/manifests/3.10.2` during the test. That request in the local Registry log proves the worker used the mirror. `kubectl get pod -o yaml` and `imageID` normally continue to show `registry.k8s.io/pause:3.10.2`; Kubernetes retains the canonical image reference and does not report which mirror endpoint served it. Remove the test Pod afterward:
@@ -445,36 +462,20 @@ KUBECONFIG="$PWD/kubeconfig.yaml" kubectl delete pod registry-mirror-check
 
 The mirror only covers the three configured upstream hosts. For a workload from `docker.io` or another host, either use a reference already hosted at the local Registry or add a matching Talos mirror and seed its image before deploying it.
 
-## Add the worker to an existing single-node deployment
+## Worker join behavior
 
-This repository currently models one control-plane VM and one worker VM. The worker has a stable reservation at `192.168.150.11` and joins the API at `192.168.150.10:6443`. Before applying the worker configuration, confirm that every image in the list above has been pushed and that the local Registry is reachable. Keep the mirror environment variables set in the same shell:
+This configuration declares one control-plane VM and one worker VM. On an empty deployment, Terraform creates both, applies the control-plane configuration, bootstraps Kubernetes exactly once on the control plane, and then applies the worker configuration using the same cluster secrets and API endpoint. The worker joins as a worker; it is never bootstrapped as a second control plane.
 
-~~~bash
-source ops/registry/runtime/credentials.env
-export TF_VAR_registry_mirror_enabled=true
-export TF_VAR_registry_endpoint=192.168.150.1:5000
-export TF_VAR_registry_username="$REGISTRY_USERNAME"
-export TF_VAR_registry_password="$REGISTRY_PASSWORD"
-terraform plan
-~~~
-
-When the mirror is already enabled on the existing control plane, the plan should add the worker disk/domain, DHCP reservation helper, worker Talos configuration, and outputs without replacing the existing network, control-plane domain, control-plane disk, or bootstrap. If the mirror is being enabled in this same change, an in-place control-plane machine-configuration update can also be expected. Review any planned changes carefully; stop if Terraform proposes replacement/destruction of existing control-plane resources or an unexpected bootstrap.
-
-After reviewing the plan, apply it:
-
-~~~bash
-terraform apply
-~~~
-
-Terraform creates the worker DHCP reservation with `virsh net-update`, starts its VM, applies the worker machine configuration using the existing cluster secrets, and waits for the existing control-plane bootstrap. The worker joins as a worker; Terraform does not bootstrap it as a second control plane. Confirm the result:
+After the full apply, check the nodes and Talos health using the addresses Terraform calculated:
 
 ~~~bash
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get nodes -o wide
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get pods -A -o wide
-talosctl -n 192.168.150.11 health
+worker_ip="$(terraform output -raw worker_node_ip)"
+talosctl -n "$worker_ip" health
 ~~~
 
-Both Kubernetes nodes should become `Ready`. This configuration has only one etcd/control-plane member and is not highly available. It currently declares one worker; adding further workers requires extending the Terraform module and DHCP reservation model.
+Both Kubernetes nodes should become `Ready`. This configuration has one etcd/control-plane member and is not highly available. It currently declares one worker; adding further workers requires extending the Terraform module and DHCP reservation model.
 
 ## Retrieve credentials and verify the cluster
 
@@ -494,7 +495,8 @@ Inspect Kubernetes with kubectl:
 ~~~bash
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get nodes -o wide
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get pods -A -o wide
-KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get node talos-lab -o jsonpath='{.spec.taints}'
+control_plane_name="$(terraform output -raw control_plane_name)"
+KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get node "$control_plane_name" -o jsonpath='{.spec.taints}'
 ~~~
 
 Both nodes should become `Ready`. The control-plane taint check should return no taints. If `cluster_name` was changed, use the resulting control-plane and worker node names in commands that address them.
@@ -588,8 +590,11 @@ Check the volume ownership and the QEMU account:
 ~~~bash
 id -u libvirt-qemu
 id -g libvirt-qemu
-sudo virsh -c qemu:///system domblklist talos-lab
-sudo stat -c '%U:%G %a %n' /var/lib/libvirt/images/talos-lab/*
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+control_plane_name="$(terraform output -raw control_plane_name)"
+sudo virsh -c "$libvirt_uri" domblklist "$control_plane_name"
+storage_path="$(terraform output -raw storage_pool_path)"
+sudo stat -c '%U:%G %a %n' "$storage_path"/*
 sudo journalctl -k --since '15 minutes ago' | grep -i apparmor
 ~~~
 
@@ -600,19 +605,25 @@ Set qemu_uid and qemu_gid to the account IDs reported by the host. Check the ker
 Check that the domain exists and is running, that its interface is attached to the expected network, and that the DHCP reservation matches its MAC address:
 
 ~~~bash
-virsh -c qemu:///system list --all
-virsh -c qemu:///system domstate talos-lab
-virsh -c qemu:///system domiflist talos-lab
-virsh -c qemu:///system net-info talos-lab-net
-virsh -c qemu:///system net-dumpxml talos-lab-net
-virsh -c qemu:///system net-dhcp-leases talos-lab-net
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+control_plane_name="$(terraform output -raw control_plane_name)"
+network_name="$(terraform output -raw network_name)"
+virsh -c "$libvirt_uri" list --all
+virsh -c "$libvirt_uri" domstate "$control_plane_name"
+virsh -c "$libvirt_uri" domiflist "$control_plane_name"
+virsh -c "$libvirt_uri" net-info "$network_name"
+virsh -c "$libvirt_uri" net-dumpxml "$network_name"
+virsh -c "$libvirt_uri" net-dhcp-leases "$network_name"
 ~~~
 
 The domains use serial consoles rather than graphical displays:
 
 ~~~bash
-virsh -c qemu:///system console talos-lab
-virsh -c qemu:///system console talos-lab-worker
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+control_plane_name="$(terraform output -raw control_plane_name)"
+worker_name="$(terraform output -raw worker_name)"
+virsh -c "$libvirt_uri" console "$control_plane_name"
+virsh -c "$libvirt_uri" console "$worker_name"
 ~~~
 
 Press Ctrl+] to exit the console. Read the Talos boot messages to see whether it reached maintenance mode, obtained an address, and detected the system disk. If virsh reports that the domain does not exist, inspect the Terraform plan and apply error; the VM may have failed before it was defined.
@@ -648,11 +659,15 @@ This VM is intentionally headless. virsh domdisplay returning “No graphical di
 Check the capacity and format from Libvirt and QEMU:
 
 ~~~bash
-sudo virsh -c qemu:///system vol-info talos-lab-system.qcow2 --pool talos-lab
-sudo qemu-img info /var/lib/libvirt/images/talos-lab/talos-lab-system.qcow2
+libvirt_uri="$(terraform output -raw libvirt_uri)"
+storage_pool_name="$(terraform output -raw storage_pool_name)"
+storage_path="$(terraform output -raw storage_pool_path)"
+control_plane_name="$(terraform output -raw control_plane_name)"
+sudo virsh -c "$libvirt_uri" vol-info "${control_plane_name}-system.qcow2" --pool "$storage_pool_name"
+sudo qemu-img info "$storage_path/${control_plane_name}-system.qcow2"
 ~~~
 
-The default control-plane virtual capacity is 80 GiB; the worker disk is 40 GiB. Both formats should be qcow2. A volume only a few KiB in size cannot hold Talos partitions. The module calculates capacity in bytes and explicitly declares qcow2. Replacing the control-plane disk deletes the installation and cluster data; replacing the worker disk removes that node's local state. Inspect `terraform plan` before applying either replacement.
+The sample control-plane virtual capacity is 80 GiB; the sample worker disk is 40 GiB. Both formats should be qcow2. A volume only a few KiB in size cannot hold Talos partitions. The module calculates capacity in bytes and explicitly declares qcow2. Replacing the control-plane disk deletes the installation and cluster data; replacing the worker disk removes that node's local state. Inspect `terraform plan` before applying either replacement.
 
 ## Network and access model
 

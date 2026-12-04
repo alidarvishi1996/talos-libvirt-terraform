@@ -29,7 +29,7 @@ data "talos_machine_configuration" "control_plane" {
 
         provisioning = {
           diskSelector = {
-            match = "disk.dev_path == \"/dev/vda\""
+            match = "disk.dev_path == \"${var.talos_install_disk}\""
           }
         }
       }),
@@ -42,6 +42,19 @@ data "talos_machine_configuration" "control_plane" {
             "$patch" = "delete"
           }
         }
+      }),
+      # The generated config already has a HostnameConfig with `auto` set.
+      # Remove it before adding a static hostname; Talos rejects both fields
+      # in the same HostnameConfig document.
+      yamlencode({
+        apiVersion = "v1alpha1"
+        kind       = "HostnameConfig"
+        "$patch"   = "delete"
+      }),
+      yamlencode({
+        apiVersion = "v1alpha1"
+        kind       = "HostnameConfig"
+        hostname   = var.control_plane_name
       })
     ],
     var.registry_mirror_enabled ? [
@@ -125,9 +138,19 @@ data "talos_machine_configuration" "worker" {
 
         provisioning = {
           diskSelector = {
-            match = "disk.dev_path == \"/dev/vda\""
+            match = "disk.dev_path == \"${var.talos_install_disk}\""
           }
         }
+      }),
+      yamlencode({
+        apiVersion = "v1alpha1"
+        kind       = "HostnameConfig"
+        "$patch"   = "delete"
+      }),
+      yamlencode({
+        apiVersion = "v1alpha1"
+        kind       = "HostnameConfig"
+        hostname   = var.worker_name
       })
     ],
     var.registry_mirror_enabled ? [

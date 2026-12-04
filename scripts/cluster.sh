@@ -2,19 +2,19 @@
 set -Eeuo pipefail
 
 action="${1:-}"
-libvirt_uri="${LIBVIRT_URI:-qemu:///system}"
-cluster_name="${CLUSTER_NAME:-talos-lab}"
 shutdown_timeout="${SHUTDOWN_TIMEOUT:-180}"
-control_plane_domain="$cluster_name"
-worker_domain="${cluster_name}-worker"
+libvirt_uri="${LIBVIRT_URI:-}"
+control_plane_domain="${CONTROL_PLANE_DOMAIN:-}"
+worker_domain="${WORKER_DOMAIN:-}"
 
 usage() {
   cat <<USAGE
 Usage: $0 <up|down|force-down|status>
 
 Environment:
-  CLUSTER_NAME       Terraform cluster_name (default: talos-lab)
-  LIBVIRT_URI        Libvirt connection URI (default: qemu:///system)
+  CONTROL_PLANE_DOMAIN  Override the control-plane domain name from Terraform output
+  WORKER_DOMAIN         Override the worker domain name from Terraform output
+  LIBVIRT_URI           Override the Libvirt URI from Terraform output
   SHUTDOWN_TIMEOUT   Graceful shutdown timeout in seconds (default: 180)
 USAGE
 }
@@ -33,6 +33,17 @@ esac
 
 command -v virsh >/dev/null 2>&1 || fail "virsh is required. Install the Libvirt client tools first."
 [[ "$shutdown_timeout" =~ ^[0-9]+$ ]] && (( shutdown_timeout > 0 )) || fail "SHUTDOWN_TIMEOUT must be a positive number of seconds."
+
+read_terraform_output() {
+  local output_name="$1"
+
+  command -v terraform >/dev/null 2>&1 || fail "terraform is required to read '$output_name'. Run this from the initialized project directory."
+  terraform output -raw "$output_name" 2>/dev/null || fail "Could not read Terraform output '$output_name'. Run this from the initialized project directory after apply."
+}
+
+[[ -n "$libvirt_uri" ]] || libvirt_uri="$(read_terraform_output libvirt_uri)"
+[[ -n "$control_plane_domain" ]] || control_plane_domain="$(read_terraform_output control_plane_name)"
+[[ -n "$worker_domain" ]] || worker_domain="$(read_terraform_output worker_name)"
 
 domains=("$control_plane_domain" "$worker_domain")
 
