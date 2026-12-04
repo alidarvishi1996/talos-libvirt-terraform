@@ -4,18 +4,16 @@ set -Eeuo pipefail
 action="${1:-}"
 shutdown_timeout="${SHUTDOWN_TIMEOUT:-180}"
 libvirt_uri="${LIBVIRT_URI:-}"
-control_plane_domain="${CONTROL_PLANE_DOMAIN:-}"
-worker_domain="${WORKER_DOMAIN:-}"
 
 usage() {
   cat <<USAGE
 Usage: $0 <up|down|force-down|status>
 
 Environment:
-  CONTROL_PLANE_DOMAIN  Override the control-plane domain name from Terraform output
-  WORKER_DOMAIN         Override the worker domain name from Terraform output
-  LIBVIRT_URI           Override the Libvirt URI from Terraform output
-  SHUTDOWN_TIMEOUT   Graceful shutdown timeout in seconds (default: 180)
+  LIBVIRT_URI             Override the Libvirt URI from Terraform output
+  CONTROL_PLANE_DOMAINS   Optional comma-separated control-plane VM names
+  WORKER_DOMAINS          Optional comma-separated worker VM names
+  SHUTDOWN_TIMEOUT        Graceful shutdown timeout in seconds (default: 180)
 USAGE
 }
 
@@ -32,20 +30,44 @@ case "$action" in
 esac
 
 command -v virsh >/dev/null 2>&1 || fail "virsh is required. Install the Libvirt client tools first."
+command -v terraform >/dev/null 2>&1 || fail "terraform is required to read node names from outputs. Run this in the initialized project directory."
+command -v python3 >/dev/null 2>&1 || fail "python3 is required to parse Terraform's JSON outputs."
 [[ "$shutdown_timeout" =~ ^[0-9]+$ ]] && (( shutdown_timeout > 0 )) || fail "SHUTDOWN_TIMEOUT must be a positive number of seconds."
 
 read_terraform_output() {
   local output_name="$1"
 
-  command -v terraform >/dev/null 2>&1 || fail "terraform is required to read '$output_name'. Run this from the initialized project directory."
   terraform output -raw "$output_name" 2>/dev/null || fail "Could not read Terraform output '$output_name'. Run this from the initialized project directory after apply."
 }
 
-[[ -n "$libvirt_uri" ]] || libvirt_uri="$(read_terraform_output libvirt_uri)"
-[[ -n "$control_plane_domain" ]] || control_plane_domain="$(read_terraform_output control_plane_name)"
-[[ -n "$worker_domain" ]] || worker_domain="$(read_terraform_output worker_name)"
+read_terraform_names() {
+  local output_name="$1"
 
-domains=("$control_plane_domain" "$worker_domain")
+  terraform output -json "$output_name" 2>/dev/null |
+    python3 -c 'import json, sys; names = json.load(sys.stdin); sys.stdout.write("\n".join(names)); sys.stdout.write("\n" if names else "")'
+}
+
+[[ -n "$libvirt_uri" ]] || libvirt_uri="$(read_terraform_output libvirt_uri)"
+
+declare -a control_plane_domains=()
+declare -a worker_domains=()
+
+if [[ -n "${CONTROL_PLANE_DOMAINS:-}" ]]; then
+  IFS=',' read -r -a control_plane_domains <<< "$CONTROL_PLANE_DOMAINS"
+else
+  mapfile -t control_plane_domains < <(read_terraform_names control_plane_names)
+fi
+
+if [[ -n "${WORKER_DOMAINS:-}" ]]; then
+  IFS=',' read -r -a worker_domains <<< "$WORKER_DOMAINS"
+else
+  mapfile -t worker_domains < <(read_terraform_names worker_names)
+fi
+
+((${#control_plane_domains[@]} > 0)) || fail "No control-plane VM names were found in Terraform output."
+for domain in "${control_plane_domains[@]}" "${worker_domains[@]}"; do
+  [[ -n "$domain" ]] || fail "A node name is empty. Check the corresponding Terraform output or override."
+done
 
 domain_exists() {
   virsh -c "$libvirt_uri" dominfo "$1" >/dev/null 2>&1
@@ -147,32 +169,30 @@ force_stop_domain() {
   virsh -c "$libvirt_uri" destroy "$domain"
 }
 
+all_domains=("${control_plane_domains[@]}" "${worker_domains[@]}")
 case "$action" in
   status)
-    for domain in "${domains[@]}"; do
+    for domain in "${all_domains[@]}"; do
       require_domain "$domain"
       printf '%-28s %s\n' "$domain" "$(domain_state "$domain")"
     done
     ;;
   up)
-    # Bring up the control plane before the worker.
-    for domain in "${domains[@]}"; do
+    # Start every control plane before adding workers to the running cluster.
+    for domain in "${control_plane_domains[@]}" "${worker_domains[@]}"; do
       start_domain "$domain"
     done
     ;;
   down)
-    # Stop workloads first, then the control plane/etcd node.
+    # Stop workloads first, then control-plane/etcd nodes.
     errors=0
-    for domain in "$worker_domain" "$control_plane_domain"; do
+    for domain in "${worker_domains[@]}" "${control_plane_domains[@]}"; do
       shutdown_domain "$domain" || errors=1
     done
-    if (( errors > 0 )); then
-      exit 1
-    fi
+    ((errors == 0)) || exit 1
     ;;
   force-down)
-    # The worker is stopped before the control plane; disks and definitions remain.
-    for domain in "$worker_domain" "$control_plane_domain"; do
+    for domain in "${worker_domains[@]}" "${control_plane_domains[@]}"; do
       force_stop_domain "$domain"
     done
     ;;

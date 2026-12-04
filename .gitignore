@@ -19,7 +19,6 @@ crash.*.log
 kubeconfig
 kubeconfig.*
 kubeconfig*.yaml
-kubecofig*.yaml
 talosconfig
 talosconfig.*
 talosconfig*.yaml

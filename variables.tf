@@ -8,23 +8,136 @@ variable "cluster_name" {
   }
 }
 
-variable "control_plane_name" {
-  description = "Talos hostname and Libvirt domain name for the control-plane node."
+variable "cluster_domain" {
+  description = "DNS domain used by Kubernetes Services, commonly cluster.local."
   type        = string
 
   validation {
-    condition     = length(var.control_plane_name) <= 63 && can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", var.control_plane_name))
-    error_message = "control_plane_name must be a lowercase DNS label with at most 63 characters."
+    condition = (
+      length(var.cluster_domain) <= 253 &&
+      length(var.cluster_domain) > 0 &&
+      alltrue([
+        for label in split(".", var.cluster_domain) :
+        length(label) > 0 && length(label) <= 63 && can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", label))
+      ])
+    )
+    error_message = "cluster_domain must be a valid lowercase DNS domain, such as cluster.local."
   }
 }
 
-variable "worker_name" {
-  description = "Talos hostname and Libvirt domain name for the worker node."
+variable "cluster_api_endpoint" {
+  description = "Optional stable Kubernetes API endpoint, for example https://k8s.example.net:6443. Required for multiple control planes; otherwise the bootstrap node is used."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.cluster_api_endpoint == null || can(regex("^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$", var.cluster_api_endpoint))
+    error_message = "cluster_api_endpoint must be an HTTPS URL with a DNS name or IPv4 address and an optional port."
+  }
+}
+
+variable "control_planes" {
+  description = "Control-plane nodes keyed by their unique Talos/Kubernetes hostname. Use an odd count for etcd quorum."
+  type = map(object({
+    host_offset     = number
+    mac_address     = string
+    vcpu            = number
+    memory_mib      = number
+    system_disk_gib = number
+  }))
+
+  validation {
+    condition = (
+      length(var.control_planes) >= 1 &&
+      (length(var.control_planes) == 1 || length(var.control_planes) % 2 == 1) &&
+      (length(var.control_planes) == 1 || var.cluster_api_endpoint != null)
+    )
+    error_message = "Use one control plane or an odd number (3, 5, and so on); for multiple control planes, set cluster_api_endpoint to a stable VIP or load-balancer URL."
+  }
+}
+
+variable "workers" {
+  description = "Worker nodes keyed by their unique Talos/Kubernetes hostname. Set to an empty map when no workers are needed."
+  type = map(object({
+    host_offset     = number
+    mac_address     = string
+    vcpu            = number
+    memory_mib      = number
+    system_disk_gib = number
+  }))
+
+  validation {
+    condition = (
+      length(setintersection(toset(keys(var.control_planes)), toset(keys(var.workers)))) == 0 &&
+      length(distinct(concat(
+        [for node in values(var.control_planes) : node.host_offset],
+        [for node in values(var.workers) : node.host_offset]
+      ))) == length(var.control_planes) + length(var.workers) &&
+      length(distinct([
+        for node in concat(values(var.control_planes), values(var.workers)) : lower(node.mac_address)
+      ])) == length(var.control_planes) + length(var.workers) &&
+      alltrue([
+        for name in concat(keys(var.control_planes), keys(var.workers)) :
+        length(name) <= 63 && can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", name))
+      ]) &&
+      alltrue([
+        for node in concat(values(var.control_planes), values(var.workers)) :
+        node.host_offset > 0 &&
+        floor(node.host_offset) == node.host_offset &&
+        can(cidrhost(var.network_cidr, node.host_offset)) &&
+        node.host_offset != var.gateway_host_offset &&
+        (node.host_offset < var.dhcp_start_host_offset || node.host_offset > var.dhcp_end_host_offset) &&
+        can(regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", node.mac_address)) &&
+        node.vcpu >= 2 && floor(node.vcpu) == node.vcpu &&
+        node.memory_mib >= 4096 && floor(node.memory_mib) == node.memory_mib &&
+        node.system_disk_gib >= 40 && floor(node.system_disk_gib) == node.system_disk_gib
+      ])
+    )
+    error_message = "Node names and MACs must be unique and valid; host offsets must be unique, inside network_cidr, outside the gateway/DHCP range, and VM sizes must meet the documented minimums."
+  }
+}
+
+variable "bootstrap_control_plane" {
+  description = "Map key of the control-plane node that initializes etcd. Keep this node selected for the lifetime of the cluster."
   type        = string
 
   validation {
-    condition     = length(var.worker_name) <= 63 && can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", var.worker_name)) && var.worker_name != var.control_plane_name
-    error_message = "worker_name must be a lowercase DNS label, at most 63 characters, and different from control_plane_name."
+    condition     = contains(keys(var.control_planes), var.bootstrap_control_plane)
+    error_message = "bootstrap_control_plane must match a key in control_planes."
+  }
+}
+
+variable "pod_subnets" {
+  description = "One or more IPv4 CIDRs allocated to Kubernetes Pods. Select values that do not overlap the Libvirt network or service subnets."
+  type        = list(string)
+
+  validation {
+    condition = (
+      length(var.pod_subnets) > 0 &&
+      length(distinct(var.pod_subnets)) == length(var.pod_subnets) &&
+      alltrue([
+        for subnet in var.pod_subnets :
+        can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", subnet)) && can(cidrhost(subnet, 0))
+      ])
+    )
+    error_message = "pod_subnets must contain one or more valid, unique IPv4 CIDRs."
+  }
+}
+
+variable "service_subnets" {
+  description = "One or more IPv4 CIDRs allocated to Kubernetes Services. Select values that do not overlap the Libvirt network or pod subnets."
+  type        = list(string)
+
+  validation {
+    condition = (
+      length(var.service_subnets) > 0 &&
+      length(distinct(var.service_subnets)) == length(var.service_subnets) &&
+      alltrue([
+        for subnet in var.service_subnets :
+        can(regex("^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$", subnet)) && can(cidrhost(subnet, 0))
+      ])
+    )
+    error_message = "service_subnets must contain one or more valid, unique IPv4 CIDRs."
   }
 }
 
@@ -103,26 +216,6 @@ variable "gateway_host_offset" {
   }
 }
 
-variable "control_plane_host_offset" {
-  description = "Host offset within network_cidr reserved for the control-plane VM."
-  type        = number
-
-  validation {
-    condition     = var.control_plane_host_offset > 0 && floor(var.control_plane_host_offset) == var.control_plane_host_offset && can(cidrhost(var.network_cidr, var.control_plane_host_offset)) && var.control_plane_host_offset != var.gateway_host_offset
-    error_message = "control_plane_host_offset must be a positive whole-number host offset inside network_cidr and differ from the gateway offset."
-  }
-}
-
-variable "worker_host_offset" {
-  description = "Host offset within network_cidr reserved for the worker VM."
-  type        = number
-
-  validation {
-    condition     = var.worker_host_offset > 0 && floor(var.worker_host_offset) == var.worker_host_offset && can(cidrhost(var.network_cidr, var.worker_host_offset)) && !contains([var.gateway_host_offset, var.control_plane_host_offset], var.worker_host_offset)
-    error_message = "worker_host_offset must be a positive whole-number host offset inside network_cidr and differ from the gateway and control-plane offsets."
-  }
-}
-
 variable "dhcp_start_host_offset" {
   description = "First host offset in the dynamic Libvirt DHCP range."
   type        = number
@@ -142,33 +235,9 @@ variable "dhcp_end_host_offset" {
       var.dhcp_end_host_offset >= var.dhcp_start_host_offset &&
       floor(var.dhcp_end_host_offset) == var.dhcp_end_host_offset &&
       can(cidrhost(var.network_cidr, var.dhcp_end_host_offset)) &&
-      !contains([var.gateway_host_offset, var.control_plane_host_offset, var.worker_host_offset], var.dhcp_start_host_offset) &&
-      !contains([var.gateway_host_offset, var.control_plane_host_offset, var.worker_host_offset], var.dhcp_end_host_offset) &&
-      !(var.dhcp_start_host_offset <= var.gateway_host_offset && var.gateway_host_offset <= var.dhcp_end_host_offset) &&
-      !(var.dhcp_start_host_offset <= var.control_plane_host_offset && var.control_plane_host_offset <= var.dhcp_end_host_offset) &&
-      !(var.dhcp_start_host_offset <= var.worker_host_offset && var.worker_host_offset <= var.dhcp_end_host_offset)
+      var.gateway_host_offset < var.dhcp_start_host_offset
     )
-    error_message = "DHCP offsets must form a valid range inside network_cidr and must not include the gateway or either node address."
-  }
-}
-
-variable "control_plane_vm_mac_address" {
-  description = "Stable MAC address used by Libvirt DHCP to reserve the control-plane IP."
-  type        = string
-
-  validation {
-    condition     = can(regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", var.control_plane_vm_mac_address))
-    error_message = "control_plane_vm_mac_address must be a colon-separated MAC address."
-  }
-}
-
-variable "worker_vm_mac_address" {
-  description = "Stable MAC address used by Libvirt DHCP to reserve the worker IP."
-  type        = string
-
-  validation {
-    condition     = can(regex("^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$", var.worker_vm_mac_address)) && lower(var.worker_vm_mac_address) != lower(var.control_plane_vm_mac_address)
-    error_message = "worker_vm_mac_address must be a valid MAC address different from control_plane_vm_mac_address."
+    error_message = "DHCP offsets must form a valid range inside network_cidr and must not contain the gateway or any node address."
   }
 }
 
@@ -192,66 +261,6 @@ variable "qemu_gid" {
   }
 }
 
-variable "control_plane_vcpu" {
-  description = "Number of virtual CPUs assigned to the control-plane node."
-  type        = number
-
-  validation {
-    condition     = var.control_plane_vcpu >= 2 && floor(var.control_plane_vcpu) == var.control_plane_vcpu
-    error_message = "control_plane_vcpu must be a whole number of at least 2."
-  }
-}
-
-variable "control_plane_memory_mib" {
-  description = "Memory in MiB assigned to the control-plane node."
-  type        = number
-
-  validation {
-    condition     = var.control_plane_memory_mib >= 4096 && floor(var.control_plane_memory_mib) == var.control_plane_memory_mib
-    error_message = "control_plane_memory_mib must be a whole number of at least 4096."
-  }
-}
-
-variable "control_plane_system_disk_gib" {
-  description = "Persistent Talos and Kubernetes data disk size for the control-plane node."
-  type        = number
-
-  validation {
-    condition     = var.control_plane_system_disk_gib >= 40 && floor(var.control_plane_system_disk_gib) == var.control_plane_system_disk_gib
-    error_message = "control_plane_system_disk_gib must be a whole number of at least 40."
-  }
-}
-
-variable "worker_vcpu" {
-  description = "Number of virtual CPUs assigned to the worker node."
-  type        = number
-
-  validation {
-    condition     = var.worker_vcpu >= 2 && floor(var.worker_vcpu) == var.worker_vcpu
-    error_message = "worker_vcpu must be a whole number of at least 2."
-  }
-}
-
-variable "worker_memory_mib" {
-  description = "Memory in MiB assigned to the worker node."
-  type        = number
-
-  validation {
-    condition     = var.worker_memory_mib >= 4096 && floor(var.worker_memory_mib) == var.worker_memory_mib
-    error_message = "worker_memory_mib must be a whole number of at least 4096."
-  }
-}
-
-variable "worker_system_disk_gib" {
-  description = "Persistent Talos and Kubernetes data disk size for the worker node."
-  type        = number
-
-  validation {
-    condition     = var.worker_system_disk_gib >= 40 && floor(var.worker_system_disk_gib) == var.worker_system_disk_gib
-    error_message = "worker_system_disk_gib must be a whole number of at least 40."
-  }
-}
-
 variable "talos_install_disk" {
   description = "Block device on each VM where Talos should install, for example /dev/vda."
   type        = string
@@ -263,13 +272,48 @@ variable "talos_install_disk" {
 }
 
 variable "registry_mirror_enabled" {
-  description = "Configure Talos to mirror factory.talos.dev, ghcr.io, and registry.k8s.io through the local OCI registry."
+  description = "Configure Talos to mirror the selected upstream registry hosts through the configured OCI endpoint."
   type        = bool
+}
+
+variable "registry_mirror_sources" {
+  description = "Upstream registry hosts that Talos should redirect to registry_mirror_endpoint."
+  type        = set(string)
+  default     = ["factory.talos.dev", "ghcr.io", "registry.k8s.io", "docker.io", "quay.io"]
+
+  validation {
+    condition = (
+      length(var.registry_mirror_sources) > 0 &&
+      alltrue([
+        for source in var.registry_mirror_sources :
+        can(regex("^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?$", source))
+      ])
+    )
+    error_message = "registry_mirror_sources must contain valid lowercase registry hostnames, optionally with a port."
+  }
+}
+
+variable "registry_mirror_endpoint" {
+  description = "Optional mirror endpoint authority (hostname or IPv4, optionally with port), without a scheme. Defaults to the Libvirt gateway and registry_port."
+  type        = string
+  default     = null
+
+  validation {
+    condition = (
+      var.registry_mirror_endpoint == null || (
+        can(regex("^[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?$", var.registry_mirror_endpoint)) &&
+        try(tonumber(split(":", var.registry_mirror_endpoint)[1]), 443) >= 1 &&
+        try(tonumber(split(":", var.registry_mirror_endpoint)[1]), 443) <= 65535
+      )
+    )
+    error_message = "registry_mirror_endpoint must be a hostname or IPv4 address with an optional port, without https:// or a path."
+  }
 }
 
 variable "registry_port" {
   description = "Host TCP port used by the optional local OCI registry."
   type        = number
+  default     = 5000
 
   validation {
     condition     = var.registry_port >= 1 && var.registry_port <= 65535 && floor(var.registry_port) == var.registry_port
@@ -278,35 +322,34 @@ variable "registry_port" {
 }
 
 variable "registry_ca_file" {
-  description = "Repository-relative or absolute PEM CA path used to verify the private registry TLS certificate."
+  description = "Optional repository-relative or absolute PEM CA path for a mirror endpoint that uses a private or custom TLS CA."
   type        = string
+  default     = null
 
   validation {
-    condition     = trimspace(var.registry_ca_file) != ""
-    error_message = "registry_ca_file must be a non-empty path."
+    condition     = var.registry_ca_file == null || trimspace(var.registry_ca_file) != ""
+    error_message = "registry_ca_file must be null or a non-empty path."
   }
 }
 
 variable "registry_username" {
-  description = "Username Talos uses to authenticate to the local OCI registry; pass via TF_VAR_registry_username."
+  description = "Optional username Talos uses to authenticate to the OCI mirror endpoint; pass via TF_VAR_registry_username."
   type        = string
   sensitive   = true
   default     = null
 
   validation {
-    condition     = !var.registry_mirror_enabled || (var.registry_username != null && trimspace(var.registry_username) != "")
-    error_message = "Set registry_username when registry_mirror_enabled is true."
+    condition = (
+      (var.registry_username == null && var.registry_password == null) ||
+      (var.registry_username != null && trimspace(var.registry_username) != "" && var.registry_password != null && var.registry_password != "")
+    )
+    error_message = "Set both registry_username and registry_password for an authenticated mirror, or leave both unset for a public mirror."
   }
 }
 
 variable "registry_password" {
-  description = "Password Talos uses to authenticate to the local OCI registry; pass via TF_VAR_registry_password."
+  description = "Optional password Talos uses to authenticate to the OCI mirror endpoint; pass via TF_VAR_registry_password."
   type        = string
   sensitive   = true
   default     = null
-
-  validation {
-    condition     = !var.registry_mirror_enabled || (var.registry_password != null && var.registry_password != "")
-    error_message = "Set registry_password when registry_mirror_enabled is true."
-  }
 }

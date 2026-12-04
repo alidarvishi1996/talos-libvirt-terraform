@@ -4,9 +4,9 @@ set -euo pipefail
 action="${1:?Usage: manage-libvirt-dhcp-host.sh ensure|remove}"
 libvirt_uri="${LIBVIRT_URI:?LIBVIRT_URI is required}"
 network="${LIBVIRT_NETWORK:?LIBVIRT_NETWORK is required}"
-mac="${WORKER_MAC:?WORKER_MAC is required}"
-ip="${WORKER_IP:?WORKER_IP is required}"
-name="${WORKER_NAME:?WORKER_NAME is required}"
+mac="${NODE_MAC:?NODE_MAC is required}"
+ip="${NODE_IP:?NODE_IP is required}"
+name="${NODE_NAME:?NODE_NAME is required}"
 
 if [[ "$action" != "ensure" && "$action" != "remove" ]]; then
   printf 'Unsupported action: %s\n' "$action" >&2
@@ -63,7 +63,7 @@ update_flags=(--config)
 if [[ "$active" == "yes" ]]; then
   update_flags+=(--live)
 elif [[ "$action" == "ensure" ]]; then
-  printf 'Libvirt network %s is inactive; start it before adding the worker.\n' "$network" >&2
+  printf 'Libvirt network %s is inactive; start it before adding this node.\n' "$network" >&2
   exit 1
 fi
 

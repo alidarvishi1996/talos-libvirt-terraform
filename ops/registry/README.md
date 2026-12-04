@@ -75,7 +75,9 @@ The helper needs Docker Engine and Compose, OpenSSL, `ip` from `iproute2`, `awk`
 Before a full Terraform apply with the mirror enabled, make sure the Registry is running, its CA exists at `ops/registry/runtime/certs/ca.crt`, and all required images have been pushed. Set this in the ignored `terraform.tfvars`:
 
 ~~~hcl
-registry_mirror_enabled = true
+registry_mirror_enabled  = true
+registry_mirror_endpoint = null
+registry_ca_file         = "ops/registry/runtime/certs/ca.crt"
 ~~~
 
 Keep the credentials in the environment rather than the tfvars file:
@@ -87,7 +89,7 @@ export TF_VAR_registry_password="$REGISTRY_PASSWORD"
 terraform plan
 ~~~
 
-The Registry endpoint is calculated from `network_cidr`, `gateway_host_offset`, and `registry_port`; it is not an independently configured Terraform variable. Terraform adds mirror rules for `factory.talos.dev`, `ghcr.io`, and `registry.k8s.io`, with the local CA and Basic Auth credentials. `skipFallback` is enabled, so a missing local image fails rather than silently pulling from the public source.
+For this bundled local Registry, leave `registry_mirror_endpoint = null`; Terraform calculates the endpoint from `network_cidr`, `gateway_host_offset`, and `registry_port`. Set `registry_ca_file` to `ops/registry/runtime/certs/ca.crt` and export both credentials as shown above. Terraform adds mirror rules for the hosts selected by `registry_mirror_sources` (five hosts by default), with the configured CA and authentication. `skipFallback` is enabled, so a missing local image fails rather than silently pulling from the public source. If you use an external registry endpoint instead, follow the public/private endpoint examples in the root README and skip this bundled Registry setup.
 
 ## Persistence and network changes
 
@@ -97,7 +99,9 @@ The Registry endpoint is calculated from `network_cidr`, `gateway_host_offset`, 
 - If you change the network CIDR or gateway offset, bootstrap will detect the changed endpoint. Back up `runtime/`, rotate the Registry certificate so its IP SAN matches the new gateway, reinstall the CA in Docker's trust directory, and apply the new CA and endpoint to Talos.
 - Docker Engine uses `/etc/docker/certs.d/<registry-host:port>/ca.crt`; rootless Docker uses its user-specific certificate directory.
 - Image paths and tags are preserved after the Registry endpoint. For example, `registry.k8s.io/etcd:<tag>` is stored as `<registry_endpoint>/etcd:<tag>`.
-- `docker.io` and other upstream hosts are not mirrored by the current Talos configuration.
+- Docker Hub references are stored under their canonical repository path; for example, `docker.io/library/nginx:alpine` maps to `<registry_endpoint>/library/nginx:alpine`.
+- Quay references keep their namespace path; for example, `quay.io/example/app:1.0` maps to `<registry_endpoint>/example/app:1.0`.
+- The mirror does not cover other upstream hosts unless you add a corresponding Talos mirror entry and seed those images locally.
 
 ## References
 

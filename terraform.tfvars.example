@@ -1,10 +1,39 @@
-# Cluster identity and Talos/Kubernetes versions.
-cluster_name       = "talos-lab"
-control_plane_name = "talos-lab"
-worker_name        = "talos-lab-worker"
+# Cluster identity and Kubernetes network settings.
+cluster_name    = "talos-lab"
+cluster_domain  = "cluster.local"
+cluster_api_endpoint = null # For multiple control planes, use a reachable VIP/load-balancer URL.
+pod_subnets     = ["10.244.0.0/16"]
+service_subnets = ["10.96.0.0/12"]
+
+# Talos and Kubernetes releases.
 talos_version      = "v1.14.7"
 talos_platform     = "metal"
 kubernetes_version = "1.37.0"
+talos_install_disk = "/dev/vda"
+
+# Select exactly one bootstrap node. Use 1, 3, 5, ... control planes for etcd quorum.
+bootstrap_control_plane = "talos-lab"
+
+# Each map key is the node's stable hostname and Terraform instance key.
+control_planes = {
+  "talos-lab" = {
+    host_offset     = 10
+    mac_address     = "52:54:00:15:00:10"
+    vcpu            = 4
+    memory_mib      = 8192
+    system_disk_gib = 80
+  }
+}
+
+workers = {
+  "talos-lab-worker" = {
+    host_offset     = 11
+    mac_address     = "52:54:00:15:00:11"
+    vcpu            = 2
+    memory_mib      = 4096
+    system_disk_gib = 40
+  }
+}
 
 # Libvirt connection and storage resources.
 libvirt_uri       = "qemu:///system"
@@ -12,33 +41,37 @@ storage_pool_name = "talos-lab"
 storage_pool_path = "/var/lib/libvirt/images/talos-lab"
 network_name      = "talos-lab-net"
 
-# Network address plan. Each address is calculated as cidrhost(network_cidr, offset).
-network_cidr                 = "192.168.150.0/24"
-gateway_host_offset          = 1
-control_plane_host_offset    = 10
-worker_host_offset           = 11
-dhcp_start_host_offset       = 100
-dhcp_end_host_offset         = 200
+# Network address plan. Node IPs are calculated with cidrhost(network_cidr, host_offset).
+network_cidr           = "192.168.150.0/24"
+gateway_host_offset    = 1
+dhcp_start_host_offset = 100
+dhcp_end_host_offset   = 200
 
-# Stable virtual NIC identities and host-side QEMU file ownership.
-control_plane_vm_mac_address = "52:54:00:15:00:10"
-worker_vm_mac_address        = "52:54:00:15:00:11"
-qemu_uid                     = "64055"
-qemu_gid                     = "991"
+# Host-side QEMU file ownership.
+qemu_uid = "64055"
+qemu_gid = "991"
 
-# VM capacity. Memory uses MiB; disk capacity uses GiB.
-control_plane_vcpu            = 4
-control_plane_memory_mib      = 8192
-control_plane_system_disk_gib = 80
-worker_vcpu                   = 2
-worker_memory_mib             = 4096
-worker_system_disk_gib        = 40
+# Mirror source hosts. Customize this set for the image registries you use.
+registry_mirror_sources = [
+  "factory.talos.dev",
+  "ghcr.io",
+  "registry.k8s.io",
+  "docker.io",
+  "quay.io",
+]
 
-# Talos installation target inside both VMs.
-talos_install_disk = "/dev/vda"
-
-# Keep false for a fresh clone without a prepared local registry.
-# Set true only when the registry is running, populated, and its CA is present.
+# Keep disabled for a fresh clone until the destination registry is reachable
+# and contains every image needed by the nodes.
 registry_mirror_enabled = false
-registry_port           = 5000
-registry_ca_file        = "ops/registry/runtime/certs/ca.crt"
+
+# null uses the local Libvirt gateway plus registry_port.
+# For another reachable HTTPS registry, set e.g. "registry.example.com:5443".
+registry_mirror_endpoint = null
+registry_port            = 5000
+
+# Optional CA path for private registries or endpoints using a custom CA.
+# Leave null when the registry uses a CA trusted by the Talos nodes.
+registry_ca_file = null
+
+# Optional credentials: set both as TF_VAR_registry_username and
+# TF_VAR_registry_password when the destination registry requires auth.

@@ -1,26 +1,77 @@
-output "node_ip" {
-  description = "Reserved private IP address of the Talos control-plane node."
-  value       = module.libvirt.node_ip
+output "control_plane_nodes" {
+  description = "Control-plane hostnames and reserved IP addresses."
+  value       = module.libvirt.control_plane_ips
 }
 
+output "worker_nodes" {
+  description = "Worker hostnames and reserved IP addresses."
+  value       = module.libvirt.worker_ips
+}
+
+output "node_ips" {
+  description = "All Talos node IPs keyed by hostname."
+  value       = module.libvirt.node_ips
+}
+
+output "node_names" {
+  description = "All Libvirt domain names in startup order-independent form."
+  value       = module.libvirt.node_names
+}
+
+output "control_plane_names" {
+  description = "All control-plane Libvirt domain names."
+  value       = module.libvirt.control_plane_names
+}
+
+output "worker_names" {
+  description = "All worker Libvirt domain names."
+  value       = module.libvirt.worker_names
+}
+
+# Keep the original single-node outputs as aliases for existing shell commands.
 output "control_plane_name" {
-  description = "Talos hostname and Libvirt domain name of the control-plane node."
-  value       = var.control_plane_name
+  description = "Bootstrap control-plane name (compatibility alias)."
+  value       = var.bootstrap_control_plane
 }
 
-output "worker_node_ip" {
-  description = "Reserved private IP address of the Talos worker node."
-  value       = module.libvirt.worker_node_ip
+output "node_ip" {
+  description = "Bootstrap control-plane IP (compatibility alias)."
+  value       = local.bootstrap_ip
 }
 
 output "worker_name" {
-  description = "Talos hostname and Libvirt domain name of the worker node."
-  value       = var.worker_name
+  description = "First worker name in sorted order, or null if no workers are configured."
+  value       = try(sort(keys(var.workers))[0], null)
+}
+
+output "worker_node_ip" {
+  description = "First worker IP in sorted order, or null if no workers are configured."
+  value       = try(module.libvirt.worker_ips[sort(keys(var.workers))[0]], null)
 }
 
 output "cluster_name" {
   description = "Kubernetes cluster name."
   value       = var.cluster_name
+}
+
+output "cluster_domain" {
+  description = "Kubernetes DNS domain."
+  value       = var.cluster_domain
+}
+
+output "cluster_api_endpoint" {
+  description = "Stable Kubernetes API URL used by all nodes."
+  value       = local.cluster_api_endpoint
+}
+
+output "pod_subnets" {
+  description = "Kubernetes Pod network CIDRs."
+  value       = var.pod_subnets
+}
+
+output "service_subnets" {
+  description = "Kubernetes Service network CIDRs."
+  value       = var.service_subnets
 }
 
 output "network_name" {
@@ -29,12 +80,12 @@ output "network_name" {
 }
 
 output "network_gateway_ip" {
-  description = "Gateway and optional local registry bind address calculated from the network CIDR and host offset."
+  description = "Libvirt gateway address calculated from the network CIDR and host offset; also the default mirror address when registry_mirror_endpoint is unset."
   value       = local.network_gateway_ip
 }
 
 output "registry_endpoint" {
-  description = "Local OCI registry endpoint calculated from the network gateway and registry port."
+  description = "OCI mirror endpoint selected by registry_mirror_endpoint or derived from the Libvirt gateway and registry_port."
   value       = local.registry_endpoint
 }
 

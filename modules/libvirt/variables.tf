@@ -1,11 +1,10 @@
-variable "control_plane_name" {
-  description = "Talos hostname and Libvirt domain name for the control-plane node."
+variable "bootstrap_control_plane" {
+  description = "Control-plane name used to retain the existing shared ISO volume name."
   type        = string
 }
 
-variable "worker_name" {
-  description = "Talos hostname and Libvirt domain name for the worker node."
-  type        = string
+variable "cluster_name" {
+  type = string
 }
 
 variable "iso_url" {
@@ -17,31 +16,7 @@ variable "libvirt_uri" {
   type = string
 }
 
-variable "control_plane_memory_mib" {
-  type = number
-}
-
-variable "control_plane_system_disk_gib" {
-  type = number
-}
-
-variable "control_plane_vcpu" {
-  type = number
-}
-
-variable "control_plane_vm_mac_address" {
-  type = string
-}
-
-variable "control_plane_ip" {
-  type = string
-}
-
-variable "worker_ip" {
-  type = string
-}
-
-variable "network_name" {
+variable "network_cidr" {
   type = string
 }
 
@@ -49,7 +24,7 @@ variable "network_gateway_ip" {
   type = string
 }
 
-variable "network_cidr" {
+variable "network_name" {
   type = string
 }
 
@@ -59,6 +34,19 @@ variable "dhcp_start_ip" {
 
 variable "dhcp_end_ip" {
   type = string
+}
+
+variable "nodes" {
+  description = "All control-plane and worker nodes keyed by their stable hostname."
+  type = map(object({
+    host_offset     = number
+    mac_address     = string
+    vcpu            = number
+    memory_mib      = number
+    system_disk_gib = number
+    ip              = string
+    role            = string
+  }))
 }
 
 variable "qemu_gid" {
@@ -75,20 +63,4 @@ variable "storage_pool_name" {
 
 variable "storage_pool_path" {
   type = string
-}
-
-variable "worker_vm_mac_address" {
-  type = string
-}
-
-variable "worker_memory_mib" {
-  type = number
-}
-
-variable "worker_system_disk_gib" {
-  type = number
-}
-
-variable "worker_vcpu" {
-  type = number
 }

@@ -2,13 +2,36 @@ variable "cluster_name" {
   type = string
 }
 
-variable "control_plane_name" {
-  description = "Hostname assigned to the control-plane Talos machine and Kubernetes node."
+variable "cluster_domain" {
+  description = "Kubernetes DNS domain configured on every Talos node."
   type        = string
 }
 
-variable "worker_name" {
-  description = "Hostname assigned to the worker Talos machine and Kubernetes node."
+variable "cluster_api_endpoint" {
+  description = "Stable Kubernetes API URL shared by all nodes."
+  type        = string
+}
+
+variable "control_plane_nodes" {
+  description = "Control-plane node endpoints and Libvirt identities keyed by node hostname."
+  type = map(object({
+    ip                     = string
+    domain_id              = string
+    system_disk_generation = string
+  }))
+}
+
+variable "worker_nodes" {
+  description = "Worker node endpoints and Libvirt identities keyed by node hostname."
+  type = map(object({
+    ip                     = string
+    domain_id              = string
+    system_disk_generation = string
+  }))
+}
+
+variable "bootstrap_control_plane" {
+  description = "Control-plane key that initializes the cluster."
   type        = string
 }
 
@@ -18,38 +41,18 @@ variable "installer_image" {
 }
 
 variable "kubernetes_version" {
-  description = "Kubernetes release baked into the generated machine configuration."
+  description = "Kubernetes release baked into the generated Talos machine configuration."
   type        = string
 }
 
-variable "node_ip" {
-  description = "Stable private IP of the Talos control-plane node."
-  type        = string
+variable "pod_subnets" {
+  description = "Kubernetes Pod network CIDRs."
+  type        = list(string)
 }
 
-variable "worker_ip" {
-  description = "Stable private IP of the Talos worker node."
-  type        = string
-}
-
-variable "control_plane_domain_id" {
-  description = "Libvirt domain ID used to ensure the control-plane VM exists before configuration apply."
-  type        = string
-}
-
-variable "worker_domain_id" {
-  description = "Libvirt domain ID used to ensure the worker VM exists before configuration apply."
-  type        = string
-}
-
-variable "system_disk_generation" {
-  description = "Opaque value that changes when the Libvirt system disk is replaced."
-  type        = string
-}
-
-variable "worker_system_disk_generation" {
-  description = "Opaque value that changes when the Libvirt worker system disk is replaced."
-  type        = string
+variable "service_subnets" {
+  description = "Kubernetes Service network CIDRs."
+  type        = list(string)
 }
 
 variable "talos_version" {
@@ -62,29 +65,36 @@ variable "talos_install_disk" {
 }
 
 variable "registry_mirror_enabled" {
-  description = "Route factory.talos.dev, ghcr.io, and registry.k8s.io pulls through the local OCI registry."
+  description = "Route factory.talos.dev, ghcr.io, registry.k8s.io, docker.io, and quay.io pulls through the local OCI registry."
   type        = bool
 }
 
 variable "registry_endpoint" {
-  description = "Host and port of the local OCI registry, without a URL scheme."
+  description = "Host and optional port of the OCI mirror endpoint, without a URL scheme."
   type        = string
+}
+
+variable "registry_mirror_sources" {
+  description = "Upstream registry hosts redirected to the OCI mirror endpoint."
+  type        = set(string)
 }
 
 variable "registry_username" {
-  description = "Local OCI registry authentication username."
+  description = "Optional OCI mirror authentication username."
   type        = string
   sensitive   = true
+  default     = null
 }
 
 variable "registry_password" {
-  description = "Local OCI registry authentication password."
+  description = "Optional OCI mirror authentication password."
   type        = string
   sensitive   = true
+  default     = null
 }
 
 variable "registry_ca_pem" {
-  description = "PEM-encoded CA certificate used to verify the local OCI registry."
+  description = "Optional PEM-encoded CA certificate used to verify the OCI mirror endpoint."
   type        = string
   sensitive   = true
 }
