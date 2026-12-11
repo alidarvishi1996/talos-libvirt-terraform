@@ -11,6 +11,8 @@ crash.*.log
 # Local variable files can contain host-specific values or secrets
 *.tfvars
 !terraform.tfvars.example
+!terraform.tfvars.ha.example
+terraform.tfvars.ha.local
 *.tfvars.json
 *.auto.tfvars
 *.auto.tfvars.json
@@ -33,3 +35,5 @@ terraform.rc
 
 # Local registry data, credentials, and TLS private keys
 /ops/registry/runtime/
+/ops/haproxy/haproxy.cfg
+/ops/haproxy/.haproxy.cfg.*

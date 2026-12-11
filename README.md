@@ -1,14 +1,14 @@
 # Talos Linux Kubernetes on KVM/libvirt with Terraform
 
-Terraform configuration for provisioning Talos Linux Kubernetes infrastructure on an Ubuntu host using KVM and Libvirt. Node names and per-node settings are defined in maps, so a deployment can contain one or more control-plane nodes and any number of workers. Cluster network CIDRs and the Kubernetes DNS domain are configurable in `terraform.tfvars`.
+Terraform configuration for provisioning Talos Linux Kubernetes infrastructure on a Linux host using KVM and Libvirt. Ubuntu is the documented host example; the Libvirt and QEMU account details are configurable for other Linux distributions. Node names and per-node settings are defined in maps, so a deployment can contain one or more control-plane nodes and any number of workers. Cluster network CIDRs and the Kubernetes DNS domain are configurable in `terraform.tfvars`.
 
 The configuration uses the official Talos Terraform provider and the Libvirt provider. It does not use VMware, VirtualBox, or Vagrant.
 
 ## Current deployment
 
-The example configuration creates one control plane and one worker on a private Libvirt network. Their sample names are `talos-lab` and `talos-lab-worker`; addresses are calculated from each node's host offset in `network_cidr`. Every configured control plane is schedulable for workloads. The selected `bootstrap_control_plane` is the only node Terraform bootstraps; the other control planes and workers join that cluster.
+The example configuration creates one control plane and one worker on a private Libvirt network. Their sample names are `talos-lab` and `talos-lab-worker`; addresses are calculated from each node's host offset in `network_cidr`. For backward compatibility, control-plane scheduling is enabled by default; set `allow_scheduling_on_control_planes = false` for an HA profile with dedicated workers. The selected `bootstrap_control_plane` is the only node Terraform bootstraps; the other control planes and workers join that cluster.
 
-For etcd quorum, use one control plane or an odd count such as three or five. When using multiple control planes, set `cluster_api_endpoint` to a stable, reachable VIP or load-balancer URL; this project does not create that endpoint. The sample one-control-plane topology is a lab setup without control-plane redundancy. The VMs use a private Libvirt NAT network, so their APIs and workloads are not exposed directly to the LAN. Talos has no SSH shell; use `talosctl` for the Talos API and `kubectl` for Kubernetes.
+For etcd quorum, use one control plane or an odd count such as three or five. For an HA test profile, set `haproxy_enabled = true`; Terraform derives the Kubernetes API endpoint from the HAProxy bind address and port, and `scripts/haproxy.sh` runs the generated TCP load balancer in Docker Compose. Alternatively, set `cluster_api_endpoint` to an externally managed load balancer URL and leave `haproxy_enabled = false`. The sample one-control-plane topology is a lab setup without control-plane redundancy. A three-control-plane cluster on one Libvirt host can test Kubernetes control-plane failover, but the physical host, local storage, and local HAProxy remain single points of failure. For host-level production resilience, distribute nodes and load-balancer services across independent hosts and failure domains. The VMs use a private Libvirt NAT network, so their APIs and workloads are not exposed directly to the LAN. Talos has no SSH shell; use `talosctl` for the Talos API and `kubectl` for Kubernetes.
 
 ## What Terraform manages
 
@@ -19,7 +19,7 @@ For etcd quorum, use one control plane or an odd count such as three or five. Wh
 - Shared Talos machine secrets and generated role-specific configuration for every node.
 - Talos installation on all nodes, one-time Kubernetes bootstrap on the selected control plane, cluster health checks, and kubeconfig retrieval.
 
-The ISO cache is outside the Libvirt pool. `terraform destroy` removes all VMs and their Libvirt volumes but keeps the cached ISO for the next apply.
+The ISO cache is outside the Libvirt pool. `./terraform.sh destroy` removes all VMs and their Libvirt volumes but keeps the cached ISO for the next apply.
 
 ## Architecture
 
@@ -27,7 +27,7 @@ The ISO cache is outside the Libvirt pool. `terraform destroy` removes all VMs a
 flowchart LR
     TF[Terraform CLI] --> LP[Libvirt provider]
     TF --> TP[Talos provider]
-    LP --> HOST[Ubuntu host: KVM and Libvirt]
+    LP --> HOST[Linux host: KVM and Libvirt]
     HOST --> NET[Private NAT network]
     NET --> CP[Talos control planes<br/>one or more]
     NET --> WK[Talos workers<br/>zero or more]
@@ -35,6 +35,8 @@ flowchart LR
     CP --> WORKLOADS[Schedulable workloads]
     WK --> WORKLOADS
     TP --> API[Talos APIs on all nodes]
+    HOST --> LB[Optional Docker Compose HAProxy]
+    LB --> K8S
     K8S --> KC[Kubeconfig output]
 ~~~
 
@@ -51,9 +53,13 @@ flowchart LR
 | modules/libvirt | Storage pool, shared network, per-node volumes, DHCP reservations, and KVM domains. |
 | modules/talos_cluster | Shared Talos secrets, per-node role configuration, one-time control-plane bootstrap, health checks, and kubeconfig. |
 | scripts/preflight.sh | Checks host tools, KVM access, and the Libvirt system connection. |
+| terraform.sh | Loads local Registry credentials for Terraform commands and writes Talos/Kubernetes client config files after apply. |
 | scripts/cache-talos-iso.sh | Downloads and reuses the project-local Talos ISO cache. |
 | scripts/cluster.sh | Starts, gracefully stops, force-stops, or reports the existing cluster VMs without provisioning them. |
 | scripts/manage-libvirt-dhcp-host.sh | Adds or removes a node DHCP reservation without restarting the active network. |
+| scripts/haproxy.sh | Renders, validates, starts, stops, and inspects the optional Docker Compose HAProxy service. |
+| ops/haproxy/compose.yaml | Runs HAProxy with Linux host networking, independent of the host distribution's package manager. |
+| terraform.tfvars.ha.example | Complete three-control-plane HA test profile with separate network and resource names. |
 | ops/registry/compose.yaml | Runs the local authenticated OCI Registry on the Libvirt bridge. |
 | ops/registry/bootstrap.sh | Creates the Registry CA, TLS certificate, password, and bcrypt htpasswd file. |
 | ops/registry/README.md | Registry-specific setup, persistence, TLS, and troubleshooting details. |
@@ -76,14 +82,15 @@ The provider lock file, .terraform.lock.hcl, is committed so Terraform uses the 
 
 ## Requirements
 
-- Ubuntu 22.04 or newer on an x86_64 host.
+- A Linux x86_64 host supported by KVM, QEMU, and Libvirt. Ubuntu 22.04 or newer is the documented example; package installation and QEMU UID/GID values vary by distribution.
 - Hardware virtualization enabled in firmware and visible to Ubuntu as vmx or svm.
 - KVM available through /dev/kvm.
 - Libvirt system connection available through qemu:///system.
 - Terraform 1.11 or newer.
 - curl, virsh, and kubectl. kubectl is used for post-deployment checks.
 - Docker Engine and the Docker Compose plugin if you want to run the optional local registry.
-- Internet access from the Ubuntu host for Image Factory metadata and uncached ISO downloads. Nodes need registry access, either through the optional local mirror or directly to the image sources.
+- Docker Engine and Docker Compose v2 if you enable the optional HAProxy container. HAProxy runs from its container image, so no Ubuntu-specific HAProxy package is needed.
+- A connected setup is needed to initialize missing Terraform providers and create the Talos Image Factory schematic. The ISO download itself is cached in `.cache`; the cache does not replace the schematic entry in Terraform State. See [Offline operation](#offline-operation-and-time-synchronization) for the exact limits and preparation steps.
 
 Terraform installation instructions are maintained by HashiCorp: [Install Terraform](https://developer.hashicorp.com/terraform/install).
 
@@ -114,6 +121,63 @@ virsh -c qemu:///system list --all
 ~~~
 
 The preflight script checks for Terraform, virsh, kubectl, curl, Python 3, a visible CPU virtualization flag, read/write access to /dev/kvm, and access to qemu:///system.
+
+## Offline operation and time synchronization
+
+Offline operation has separate host, Terraform, image, and Talos requirements. In particular, the local ISO cache alone does **not** make a fresh apply after `./terraform.sh destroy` fully offline: destroy removes the Image Factory schematic from Terraform State, so a later fresh apply must create that schematic through `factory.talos.dev`. The cached ISO avoids downloading the ISO again once Terraform can resolve its URL. Keep network access for a fresh schematic creation, or preserve the relevant Terraform State; this project does not currently reconstruct a missing schematic from the ISO cache alone.
+
+For a disconnected node network, prepare these items before disconnecting:
+
+1. Install Terraform providers and host packages while connected. Keep `.terraform/`, `.terraform.lock.hcl`, and the initialized Terraform workspace available.
+2. Ensure `.cache/talos-*.iso` contains the required non-empty ISO and keep the same Terraform State when doing later applies.
+3. Keep the local Registry populated with every exact image path the Talos installer and Kubernetes components need. With `registry_mirror_enabled = true`, `skipFallback` is enabled: a missing image fails instead of falling back to the public registry. Keep the Registry CA and credentials file available.
+4. Ensure the configured HAProxy container image is already present in the local Docker image store, or make it available from a reachable local source.
+5. Provide NTP to the Talos network. etcd waits for time synchronization; a DNS failure that prevents resolving `time.cloudflare.com` can leave etcd in `Preparing` and Terraform waiting at bootstrap. With Internet access, `ntp_servers = ["time.cloudflare.com"]` works when the VMs have working DNS and outbound NTP (UDP/123). Offline, set it to the IP of a local NTP server reachable from every VM; a hostname will not work without DNS.
+6. If other Talos settings use DNS names, provide a working DNS resolver too. The Libvirt gateway address is not automatically a working DNS or NTP service just because it is the gateway.
+
+### Serve NTP from the Ubuntu Libvirt host
+
+One lab option is to serve NTP from the host's Libvirt bridge address. The host clock must itself be accurate; while connected, let chrony synchronize upstream before disconnecting. Install chrony:
+
+~~~bash
+sudo apt update
+sudo apt install -y chrony
+~~~
+
+Add the Libvirt subnet to `/etc/chrony/chrony.conf` (use the actual `network_cidr`):
+
+~~~conf
+allow 192.168.150.0/24
+~~~
+
+For an isolated lab that must continue serving the host's last-known clock without upstream sources, add `local stratum 10` as well. This does not make the host clock authoritative; it only allows chrony to serve that local clock. Permit UDP/123 from the Libvirt subnet if a host firewall is enabled, then restart and inspect chrony:
+
+~~~bash
+sudo systemctl enable --now chrony
+sudo systemctl restart chrony
+chronyc tracking
+chronyc sources -v
+~~~
+
+If the host is configured to serve NTP on the Libvirt bridge, set its address in `terraform.tfvars`:
+
+~~~hcl
+ntp_servers = ["192.168.150.1"]
+~~~
+
+Use the gateway address only if chrony is actually listening and reachable there. Otherwise set the IP of a different NTP server accessible to the VMs. The Talos machine configuration explicitly receives this list through `machine.time.servers`. For normal Internet-connected operation, use `ntp_servers = ["time.cloudflare.com"]` instead and ensure DNS works from the Talos network.
+
+### Local credentials and Terraform helper
+
+The root `terraform.sh` helper reads `ops/registry/runtime/credentials.env` automatically when present, exports its Registry username/password to Terraform, and never prints them. Use it instead of manually sourcing the credentials file and exporting `TF_VAR_registry_*`:
+
+~~~bash
+./terraform.sh init
+./terraform.sh plan
+./terraform.sh apply
+~~~
+
+After a successful full apply, it also writes `kubeconfig.yaml` and `talosconfig.yaml` with file mode `600`. Targeted applies that do not yet have both outputs skip this step. The helper also accepts ordinary Terraform arguments, such as `./terraform.sh apply -target=module.libvirt.libvirt_network.this`. If using a different credentials file, set `REGISTRY_ENV_FILE` when invoking the helper. Do not use `sudo` with the helper; it must run as the account that owns the Terraform state and can access Libvirt and Docker.
 
 ### Install Docker Engine for the optional local registry
 
@@ -173,17 +237,20 @@ The example values reproduce the two-node lab described here. These are sample v
 
 | Group | Required variables | What they control |
 | --- | --- | --- |
-| Cluster identity | `cluster_name`, `cluster_domain`, `bootstrap_control_plane`; optional `cluster_api_endpoint` | Kubernetes cluster name, DNS domain, and the one node that initializes etcd. For multiple control planes, set the API URL to a stable VIP or load balancer. |
+| Cluster identity | `cluster_name`, `cluster_domain`, `bootstrap_control_plane`; optional `cluster_api_endpoint` | Kubernetes cluster name, DNS domain, and the one node that initializes etcd. For multiple control planes, either enable local HAProxy or set the API URL to an externally managed stable endpoint. |
+| API load balancer | `haproxy_enabled`, `haproxy_bind_address`, `haproxy_port`, `haproxy_balance_algorithm`, `haproxy_image` | Optionally generate and run a local HAProxy TCP frontend from the configured control-plane nodes. A null bind address selects the Libvirt network gateway. |
 | Node inventory | `control_planes`, `workers` | Maps keyed by each VM's stable hostname. Every entry defines its network host offset, MAC address, vCPU, memory, and system disk. |
+| Scheduling policy | `allow_scheduling_on_control_planes` | Allows workloads on control-plane nodes when true. The HA example sets it to false so workloads use workers. |
 | Kubernetes networks | `pod_subnets`, `service_subnets` | Pod and Service CIDR lists written to each Talos node's `KubeNetworkConfig`. Choose them before the first bootstrap. |
-| Versions | `talos_version`, `talos_platform`, `kubernetes_version` | Pinned Talos Image Factory platform and Kubernetes component versions. |
+| Time synchronization | `ntp_servers` | NTP server IPs or resolvable DNS names applied to every Talos node. Use an Internet NTP name when online or a reachable local IP when offline; etcd waits for time synchronization. |
+| Versions and image cache | `talos_version`, `talos_platform`, `kubernetes_version` | Select the Talos release and platform. Terraform reuses the Image Factory schematic in the current State and the downloaded ISO in `.cache` on later applies. |
 | Libvirt and storage | `libvirt_uri`, `storage_pool_name`, `storage_pool_path`, `network_name` | Which Libvirt connection, storage pool, host directory, and virtual network Terraform manages. |
 | Network plan | `network_cidr`, `gateway_host_offset`, `dhcp_start_host_offset`, `dhcp_end_host_offset`, plus each node's `host_offset` | One IPv4 subnet. Terraform calculates the gateway and node IPs with `cidrhost`; every node address must be unique and outside the dynamic DHCP range. |
-| Host file access | `qemu_uid`, `qemu_gid` | Numeric UID and GID that must own VM disks and the shared ISO so QEMU can read them. Read these from the Ubuntu host. |
+| Host file access | `qemu_uid`, `qemu_gid` | Numeric UID and GID that must own VM disks and the shared ISO so QEMU can read them. Read these from the Libvirt host; account names and IDs vary by distribution. |
 | Install media | `talos_install_disk` | Guest block device where Talos installs, such as `/dev/vda`. |
 | Optional image mirror | `registry_mirror_enabled`, `registry_mirror_sources`, `registry_mirror_endpoint`, `registry_port`, `registry_ca_file` | Whether to enable mirroring, which upstream hosts to redirect, the optional destination endpoint, the local default port, and an optional custom CA file. |
 
-When `registry_mirror_endpoint = null`, Terraform uses the Libvirt gateway and `registry_port`, which is convenient for the bundled local Registry. Set `registry_mirror_endpoint` to a hostname or IPv4 address, with an optional port and no `https://`, to use another reachable HTTPS OCI registry. The `registry_ca_file` is optional: set it when the endpoint uses a private or custom CA; leave it null for a publicly trusted certificate. Credentials are also optional. For an authenticated destination, provide both `TF_VAR_registry_username` and `TF_VAR_registry_password`; for an unauthenticated public destination, leave both unset. Credentials are deliberately not stored in `terraform.tfvars`.
+When `registry_mirror_endpoint = null`, Terraform uses the Libvirt gateway and `registry_port`, which is convenient for the bundled local Registry. Set `registry_mirror_endpoint` to a hostname or IPv4 address, with an optional port and no `https://`, to use another reachable HTTPS OCI registry. The `registry_ca_file` is optional: set it when the endpoint uses a private or custom CA; leave it null for a publicly trusted certificate. For an authenticated destination, keep both credentials in `ops/registry/runtime/credentials.env`; `./terraform.sh` loads them. For a public destination, leave credentials unset. Credentials are deliberately not stored in `terraform.tfvars`.
 
 For a public registry endpoint with a publicly trusted TLS certificate, the essential settings are:
 
@@ -193,18 +260,12 @@ registry_mirror_endpoint = "mirror.example.net"
 registry_ca_file         = null
 ~~~
 
-For a private endpoint with a custom CA and authentication, set the endpoint and CA path in `terraform.tfvars`, then export both credentials in the Terraform shell:
+For a private endpoint with a custom CA and authentication, set the endpoint and CA path in `terraform.tfvars`. Store the credentials in the ignored `ops/registry/runtime/credentials.env` file created by `ops/registry/bootstrap.sh`; run Terraform through `./terraform.sh` and it will load the `TF_VAR_` values automatically. There is no need to run `source` or export them manually.
 
 ~~~hcl
 registry_mirror_enabled  = true
 registry_mirror_endpoint = "registry.internal.example:5443"
 registry_ca_file         = "path/to/private-registry-ca.crt"
-~~~
-
-~~~bash
-read -rp "Registry username: " TF_VAR_registry_username
-read -rsp "Registry password: " TF_VAR_registry_password; printf '\n'
-export TF_VAR_registry_username TF_VAR_registry_password
 ~~~
 
 The source list defaults to the five hosts in the Registry table below. `registry_mirror_sources` contains registry hostnames, such as `docker.io` or `mcr.microsoft.com`; it does not contain image paths such as `library/nginx`. Add a hostname to this set to route all image pulls from that upstream through the configured endpoint. For example:
@@ -220,13 +281,13 @@ registry_mirror_sources = [
 ]
 ~~~
 
-After changing the set, review `terraform plan` and apply it to update the Talos machine configuration on every configured node. Talos generates the matching CRI registry settings, and containerd reads registry host configuration updates without a manual containerd restart or node reboot. This changes where a pull is sent; it does not copy or cache images. The destination must be reachable from every Talos node and already contain the requested repository paths because the bundled Registry is not a pull-through proxy. Credential changes are a separate case: Talos v1.14 documents that updated registry authentication may require a node reboot before CRI uses it.
+After changing the set, review `./terraform.sh plan` and apply it with `./terraform.sh apply` to update the Talos machine configuration on every configured node. Talos generates the matching CRI registry settings, and containerd reads registry host configuration updates without a manual containerd restart or node reboot. This changes where a pull is sent; it does not copy or cache images. The destination must be reachable from every Talos node and already contain the requested repository paths because the bundled Registry is not a pull-through proxy. Credential changes are a separate case: Talos v1.14 documents that updated registry authentication may require a node reboot before CRI uses it.
 
 Each node map key becomes the Libvirt domain name and Talos/Kubernetes hostname. For example, the map key `cp-02` identifies one control-plane VM; its `host_offset` selects its IP, while its `mac_address` and capacity values describe that VM. Add or remove map entries to change the node inventory. Use unique MAC addresses and offsets, and keep every node address outside the gateway and DHCP range.
 
 `cluster_name` and `cluster_domain` are different settings: the first identifies the Kubernetes cluster, and the second is the DNS suffix for Kubernetes Services. `pod_subnets` and `service_subnets` are separate CIDR lists. They must not overlap each other or the Libvirt node network. These settings are shared by all nodes and should be selected before bootstrap; changing them on a running cluster is a Kubernetes network migration, not a routine VM update.
 
-For three control planes, add two more entries and point `cluster_api_endpoint` at a stable VIP or load balancer that forwards TCP 6443 to the control planes. Each entry has its own offset, MAC, and VM sizing:
+For three control planes, add two more entries. You can either use this project's local HAProxy service, or point `cluster_api_endpoint` at an externally managed stable endpoint. Each control-plane entry has its own offset, MAC, and VM sizing:
 
 ~~~hcl
 control_planes = {
@@ -236,10 +297,61 @@ control_planes = {
 }
 
 bootstrap_control_plane = "cp-01"
-cluster_api_endpoint     = "https://k8s.example.net:6443"
+cluster_api_endpoint     = null
+haproxy_enabled          = true
+haproxy_bind_address     = null
+haproxy_port             = 6443
+allow_scheduling_on_control_planes = false
 ~~~
 
-The bootstrap node must stay in the `control_planes` map and remain selected in `bootstrap_control_plane`. This project does not create or manage a load balancer.
+With `haproxy_enabled = true`, Terraform uses the HAProxy listener as `cluster_api_endpoint`. The default bind address is the Libvirt network gateway; override `haproxy_bind_address` only with an IPv4 address already assigned to the host running Docker. The bootstrap node must stay in the `control_planes` map and remain selected in `bootstrap_control_plane`.
+
+### Enable HA on the existing cluster
+
+Keep using the same project directory, `terraform.tfvars`, Terraform workspace, and State that manage the current cluster. Do not create a new workspace for this change: a new workspace has an empty State, so Terraform would create a new Image Factory schematic and require network access even if the ISO file exists in `.cache`.
+
+Edit the existing `terraform.tfvars`: retain the current cluster, network, storage, and node values; add the extra control-plane entries needed for an odd-sized control plane (three is the usual test HA minimum); set `bootstrap_control_plane` to an existing control-plane key; and enable HAProxy:
+
+~~~hcl
+haproxy_enabled = true
+cluster_api_endpoint = null
+allow_scheduling_on_control_planes = false
+~~~
+
+Use the existing control-plane node map and add new nodes there. Do not replace the whole file with `terraform.tfvars.ha.example`, since that file describes a separate cluster. Check that the added node IP offsets and MAC addresses are unique and that the host has enough CPU and memory. Then review the plan and apply the change once:
+
+~~~bash
+./terraform.sh plan
+./terraform.sh apply
+~~~
+
+In the existing workspace, Terraform already knows the Image Factory schematic, and the ISO cache script checks for the ISO before downloading it. The apply therefore reuses the current image artifacts; it does not bootstrap an unrelated second cluster. If the plan says the schematic will be **created**, stop before applying: you are not using the State that managed the current cluster, or that resource was removed from State. The `.cache` directory stores the ISO only; it cannot replace a missing Image Factory schematic resource or its State entry.
+
+When `./terraform.sh apply` reaches the HA stage, it generates the backend configuration and starts HAProxy through Docker Compose before applying Talos machine configurations. This makes the selected API endpoint reachable while the nodes join. After Apply, inspect the service:
+
+~~~bash
+./scripts/haproxy.sh check
+./scripts/haproxy.sh status
+~~~
+
+The Terraform provisioner and helper script render `ops/haproxy/haproxy.cfg` from the bind address, port, balancing algorithm, and Control Plane IP map; this generated file is ignored by Git. HAProxy runs as a Docker container with Linux host networking, so it does not depend on `apt`, `dnf`, or a distribution-specific HAProxy package. Any supported Linux distribution can run this mode if Docker Engine and Docker Compose v2 are installed, the Terraform user can access the Docker socket, and host networking is available. The project still requires a Linux KVM/Libvirt host.
+
+The default bind address is the gateway address of the HA Libvirt network, which is present on the host bridge after Terraform creates the network. The API endpoint printed by Terraform and embedded in the Talos machine configuration uses that same address and port. This is a fixed host address, not a floating VIP. If you choose a different `haproxy_bind_address`, it must be assigned to the host and reachable from the Talos nodes and Kubernetes clients. Ensure host firewall rules permit TCP traffic to `haproxy_port`.
+
+The HAProxy frontend uses TCP passthrough on the Kubernetes API port; it does not terminate Kubernetes TLS. HAProxy performs TCP health checks before forwarding new connections. Terraform stops the Compose service when the HA configuration is removed or destroyed. The helper can also render and start it manually:
+
+~~~bash
+./scripts/haproxy.sh logs
+./scripts/haproxy.sh render
+./scripts/haproxy.sh up
+./scripts/haproxy.sh down
+~~~
+
+If you stop HAProxy manually with `down`, Terraform State still records the HA resource. Start it again with `./scripts/haproxy.sh up`, or let Terraform recreate it after a configuration change.
+
+Use the externally managed mode when a different machine or network appliance provides the load balancer. In that case keep `haproxy_enabled = false`, set `cluster_api_endpoint` to the external HTTPS endpoint, and do not run `scripts/haproxy.sh up` for this workspace. Terraform does not configure operating-system packages or remotely install HAProxy.
+
+The Docker-based HAProxy process on the Libvirt host is itself a single point of failure. This is acceptable for this local HA test profile, but it does not provide physical-host HA. Likewise, putting all three Control Plane VMs on one physical host only exercises Kubernetes-level Control Plane failover; host, power, storage, and network failures still take down the whole lab. A production deployment must place nodes and the API load balancer across independent failure domains and provide resilient storage, backups, monitoring, and secure shared State management.
 
 The input flow is: a `variable` block declares and validates an input; `terraform.tfvars` assigns its value; root `main.tf` reads it as `var.name`; module arguments pass it into the relevant module; resources and data sources use it. Outputs expose maps such as `control_plane_nodes`, `worker_nodes`, and `node_ips`.
 
@@ -273,7 +385,7 @@ workers = {
 bootstrap_control_plane = "cp-01"
 ~~~
 
-Save the settings in your local `terraform.tfvars`, then run `terraform plan` to preview the effect. Stable map keys keep Terraform's node addresses stable when you append nodes. Renaming a key or changing a node's network identity can replace that VM; review the plan before applying.
+Save the settings in your local `terraform.tfvars`, then run `./terraform.sh plan` to preview the effect. Stable map keys keep Terraform's node addresses stable when you append nodes. Renaming a key or changing a node's network identity can replace that VM; review the plan before applying.
 
 Before applying, make sure the storage path is accessible to Libvirt and the Ubuntu host has enough free disk space and memory for all configured VMs.
 
@@ -282,10 +394,10 @@ Before applying, make sure the storage path is accessible to Libvirt and the Ubu
 Run Terraform from the repository root:
 
 ~~~bash
-terraform init
-terraform fmt -recursive
-terraform validate
-terraform plan
+./terraform.sh init
+./terraform.sh fmt -recursive
+./terraform.sh validate
+./terraform.sh plan
 ~~~
 
 Review the plan before applying. On a fresh deployment it should include the Libvirt pool and network, one shared ISO volume, one system disk and KVM domain per node map entry, Talos configuration for every node, exactly one control-plane bootstrap, a cluster health check, and a kubeconfig resource.
@@ -297,7 +409,7 @@ If the Registry mirror is enabled in `terraform.tfvars`, complete the Registry s
 Apply the reviewed plan:
 
 ~~~bash
-terraform apply
+./terraform.sh apply
 ~~~
 
 Terraform performs the following sequence:
@@ -337,9 +449,9 @@ talosctl health
 KUBECONFIG="$PWD/kubeconfig.yaml" kubectl get nodes -o wide
 ~~~
 
-Do not use `terraform destroy` to pause the cluster; it removes the VM disks and cluster data. Avoid running `terraform plan` or `terraform apply` while the VMs are intentionally down: the Libvirt configuration declares them as running, and Terraform's Talos resources also need the nodes' APIs during refresh. Run Terraform operations after `./scripts/cluster.sh up` and the nodes have recovered.
+Do not use `./terraform.sh destroy` to pause the cluster; it removes the VM disks and cluster data. Avoid running `./terraform.sh plan` or `./terraform.sh apply` while the VMs are intentionally down: the Libvirt configuration declares them as running, and Terraform's Talos resources also need the nodes' APIs during refresh. Run Terraform operations after `./scripts/cluster.sh up` and the nodes have recovered.
 
-If you intentionally run `terraform destroy`, Terraform removes the VM disks, network, and cluster data. Reapplying creates new nodes and bootstraps a new cluster; it is not a power-on operation. The local Docker Registry and its data under `ops/registry/runtime/` are separate from Terraform and remain on the host. When using the Registry mirror, recreate the Libvirt network and start the Registry before the full apply; see the Registry setup below.
+If you intentionally run `./terraform.sh destroy`, Terraform removes the VM disks, network, and cluster data. Reapplying creates new nodes and bootstraps a new cluster; it is not a power-on operation. The local Docker Registry and its data under `ops/registry/runtime/` are separate from Terraform and remain on the host. When using the Registry mirror, recreate the Libvirt network and start the Registry before the full apply; see the Registry setup below.
 
 ## Optional OCI registry mirror
 
@@ -359,13 +471,13 @@ Repository paths and tags remain the same after the upstream hostname is removed
 
 ### 1. Start Docker Registry on the Libvirt bridge
 
-After a full `terraform destroy`, the virtual network no longer exists. Recreate only the network first so the Registry can bind to its gateway. This is a one-time network bootstrap step; because the Libvirt module depends on the cached ISO, Terraform may also resolve/download that ISO cache. It does not create the VMs or bootstrap Kubernetes:
+After a full `./terraform.sh destroy`, the virtual network no longer exists. Recreate only the network first so the Registry can bind to its gateway. This is a one-time network bootstrap step; because the Libvirt module depends on the cached ISO, Terraform may also resolve/download that ISO cache. It does not create the VMs or bootstrap Kubernetes:
 
-If `registry_mirror_enabled = true` in `terraform.tfvars`, export the Registry username and password from `ops/registry/runtime/credentials.env` before running this targeted apply. If the CA has not been generated yet on a fresh checkout, leave the example setting `false` until the network and Registry are ready; then change it to `true` for the full cluster apply.
+If `registry_mirror_enabled = true` in `terraform.tfvars`, `./terraform.sh` loads the Registry credentials from `ops/registry/runtime/credentials.env` automatically. If the CA has not been generated yet on a fresh checkout, leave the example setting `false` until the network and Registry are ready; then change it to `true` for the full cluster apply.
 
 ~~~bash
-terraform init
-terraform apply -target=module.libvirt.libvirt_network.this
+./terraform.sh init
+./terraform.sh apply -target=module.libvirt.libvirt_network.this
 ~~~
 
 Get the names and endpoint from the outputs and check that the network is active:
@@ -481,23 +593,20 @@ The endpoint is derived from the configured network gateway and Registry port. I
 
 ### 3. Configure every Talos node to use the Registry
 
-The root Terraform module reads the CA from `ops/registry/runtime/certs/ca.crt`. Set `registry_mirror_enabled = true` in `terraform.tfvars`, then supply the generated Registry credentials as environment variables so they are not written into that file:
+The root Terraform module reads the CA from `ops/registry/runtime/certs/ca.crt`. Set `registry_mirror_enabled = true` in `terraform.tfvars`, and `./terraform.sh` loads the generated Registry credentials automatically so they are not written into that file:
 
 ~~~bash
-source ops/registry/runtime/credentials.env
-export TF_VAR_registry_username="$REGISTRY_USERNAME"
-export TF_VAR_registry_password="$REGISTRY_PASSWORD"
 test -s ops/registry/runtime/certs/ca.crt
-terraform plan
+./terraform.sh plan
 ~~~
 
 Review the plan, then apply the reviewed configuration:
 
 ~~~bash
-terraform apply
+./terraform.sh apply
 ~~~
 
-Terraform creates a `machine.registries.mirrors` entry for every host in `registry_mirror_sources`. It adds TLS CA and Basic Auth settings only when you provide them. The current configuration sets `skipFallback = true`: a missing image at the configured destination fails instead of being silently downloaded from its public source. Enabling or changing the mirror applies Talos machine configuration to every configured node; mirror-only changes do not recreate the VMs, restart containerd manually, or run Kubernetes bootstrap again. Keep any configured credentials available to every `terraform plan` and `terraform apply` that refreshes this configuration. If you also change registry authentication, account for the Talos v1.14 reboot requirement documented above.
+Terraform creates a `machine.registries.mirrors` entry for every host in `registry_mirror_sources`. It adds TLS CA and Basic Auth settings only when you provide them. The current configuration sets `skipFallback = true`: a missing image at the configured destination fails instead of being silently downloaded from its public source. Enabling or changing the mirror applies Talos machine configuration to every configured node; mirror-only changes do not recreate the VMs, restart containerd manually, or run Kubernetes bootstrap again. Keep any configured credentials available to every `./terraform.sh plan` and `./terraform.sh apply` that refreshes this configuration. If you also change registry authentication, account for the Talos v1.14 reboot requirement documented above.
 
 Terraform state contains generated Talos machine configuration and can contain Registry credentials. Keep state files private and out of Git. Never commit `terraform.tfstate`, `.terraform/`, local `terraform.tfvars`, `ops/registry/runtime/`, `kubeconfig.yaml`, or `talosconfig.yaml`.
 
@@ -647,7 +756,7 @@ Talos has no SSH user or password. Use talosctl to inspect and manage the operat
 
 ### Talos ISO download or upload fails
 
-The download cache is stored in .cache and keyed by the ISO URL. A successful download is kept across terraform destroy runs; an interrupted download remains as a .part file and is downloaded again on the next apply.
+The download cache is stored in .cache and keyed by the ISO URL. A successful download is kept across ./terraform.sh destroy runs; an interrupted download remains as a .part file and is downloaded again on the next apply.
 
 Check the local cache:
 
@@ -656,7 +765,7 @@ ls -lh .cache/talos-*.iso
 file .cache/talos-*.iso
 ~~~
 
-If Terraform reports a Libvirt stream error such as PROTOCOL_ERROR while uploading the ISO, first confirm that the cached ISO exists and is non-empty, then retry terraform apply. terraform destroy deletes the Libvirt ISO volume, but it does not delete the project-local cache.
+If Terraform reports a Libvirt stream error such as PROTOCOL_ERROR while uploading the ISO, first confirm that the cached ISO exists and is non-empty, then retry ./terraform.sh apply. ./terraform.sh destroy deletes the Libvirt ISO volume, but it does not delete the project-local cache.
 
 ### Libvirt reports an immutable volume or ISO format mismatch
 
@@ -665,13 +774,13 @@ Libvirt storage volumes cannot be updated in place. The ISO volume declares form
 Review the replacement plan before applying it:
 
 ~~~bash
-terraform plan -replace=module.libvirt.libvirt_volume.talos_iso
+./terraform.sh plan -replace=module.libvirt.libvirt_volume.talos_iso
 ~~~
 
 If the plan is correct, apply the same replacement:
 
 ~~~bash
-terraform apply -replace=module.libvirt.libvirt_volume.talos_iso
+./terraform.sh apply -replace=module.libvirt.libvirt_volume.talos_iso
 ~~~
 
 The VM is recreated when its attached ISO volume changes. Replacing the system disk deletes the Talos installation and Kubernetes data on that disk; review the plan carefully before replacing it.
@@ -737,7 +846,7 @@ talosctl services
 talosctl logs etcd --tail 100
 ~~~
 
-After resolving the underlying boot or connectivity issue, review terraform plan and rerun terraform apply. Avoid repeating bootstrap blindly or destroying a disk that may contain an initialized cluster.
+After resolving the underlying boot or connectivity issue, review ./terraform.sh plan and rerun ./terraform.sh apply. Avoid repeating bootstrap blindly or destroying a disk that may contain an initialized cluster.
 
 ### Talos rejects the unattended install or scheduling configuration
 
@@ -760,7 +869,7 @@ sudo virsh -c "$libvirt_uri" vol-info "${control_plane_name}-system.qcow2" --poo
 sudo qemu-img info "$storage_path/${control_plane_name}-system.qcow2"
 ~~~
 
-The sample control-plane virtual capacity is 80 GiB; the sample worker disk is 40 GiB. Both formats should be qcow2. A volume only a few KiB in size cannot hold Talos partitions. The module calculates capacity in bytes and explicitly declares qcow2. Replacing the control-plane disk deletes the installation and cluster data; replacing the worker disk removes that node's local state. Inspect `terraform plan` before applying either replacement.
+The sample control-plane virtual capacity is 80 GiB; the sample worker disk is 40 GiB. Both formats should be qcow2. A volume only a few KiB in size cannot hold Talos partitions. The module calculates capacity in bytes and explicitly declares qcow2. Replacing the control-plane disk deletes the installation and cluster data; replacing the worker disk removes that node's local state. Inspect `./terraform.sh plan` before applying either replacement.
 
 ## Network and access model
 
@@ -781,7 +890,7 @@ For shared or long-lived deployments, use a protected remote Terraform backend w
 To remove the resources managed by this project:
 
 ~~~bash
-terraform destroy
+./terraform.sh destroy
 ~~~
 
 This removes all VMs and their system disks and DHCP reservations, the Libvirt ISO volume, NAT network, and storage pool. The local `.cache` copy of the ISO remains. Kubernetes and worker-local data will be lost.

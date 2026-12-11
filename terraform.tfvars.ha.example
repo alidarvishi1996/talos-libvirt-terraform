@@ -1,0 +1,57 @@
+# Independent HA example. Use a separate Terraform workspace/state and a
+# network/pool that do not overlap or collide with the existing lab.
+cluster_name        = "talos-ha"
+cluster_domain      = "cluster.local"
+cluster_api_endpoint = null # HAProxy endpoint is generated from bind address and port.
+pod_subnets         = ["10.244.0.0/16"]
+service_subnets     = ["10.96.0.0/12"]
+
+talos_version      = "v1.14.7"
+talos_platform     = "metal"
+kubernetes_version = "1.37.0"
+talos_install_disk = "/dev/vda"
+# Internet-connected option; requires working DNS and outbound NTP (UDP/123).
+# For offline mode, replace with the IP of a reachable local NTP server.
+ntp_servers = ["time.cloudflare.com"]
+
+bootstrap_control_plane = "ha-cp-01"
+control_planes = {
+  "ha-cp-01" = { host_offset = 10, mac_address = "52:54:00:15:10:10", vcpu = 2, memory_mib = 4096, system_disk_gib = 40 }
+  "ha-cp-02" = { host_offset = 11, mac_address = "52:54:00:15:10:11", vcpu = 2, memory_mib = 4096, system_disk_gib = 40 }
+  "ha-cp-03" = { host_offset = 12, mac_address = "52:54:00:15:10:12", vcpu = 2, memory_mib = 4096, system_disk_gib = 40 }
+}
+
+workers = {
+  "ha-worker-01" = { host_offset = 20, mac_address = "52:54:00:15:10:20", vcpu = 2, memory_mib = 4096, system_disk_gib = 40 }
+}
+
+# Keep control-plane nodes dedicated to Kubernetes control-plane duties.
+allow_scheduling_on_control_planes = false
+
+# HAProxy runs in a Docker container on the Libvirt host. A null bind address
+# selects the gateway address computed from network_cidr.
+haproxy_enabled           = true
+haproxy_bind_address      = null
+haproxy_port              = 6443
+haproxy_balance_algorithm = "roundrobin"
+haproxy_image             = "haproxy:3.2-alpine"
+
+libvirt_uri       = "qemu:///system"
+storage_pool_name = "talos-ha"
+storage_pool_path = "/var/lib/libvirt/images/talos-ha"
+network_name      = "talos-ha-net"
+
+network_cidr           = "192.168.160.0/24"
+gateway_host_offset    = 1
+dhcp_start_host_offset = 100
+dhcp_end_host_offset   = 200
+
+# Change these to the QEMU account IDs on your Libvirt host.
+qemu_uid = "64055"
+qemu_gid = "991"
+
+registry_mirror_sources = ["factory.talos.dev", "ghcr.io", "registry.k8s.io", "docker.io", "quay.io"]
+registry_mirror_enabled  = false
+registry_mirror_endpoint = null
+registry_port            = 5000
+registry_ca_file         = null

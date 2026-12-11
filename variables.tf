@@ -26,7 +26,7 @@ variable "cluster_domain" {
 }
 
 variable "cluster_api_endpoint" {
-  description = "Optional stable Kubernetes API endpoint, for example https://k8s.example.net:6443. Required for multiple control planes; otherwise the bootstrap node is used."
+  description = "Optional externally managed stable Kubernetes API endpoint. Required for multiple control planes unless the local Docker-based HAProxy endpoint is enabled."
   type        = string
   default     = null
 
@@ -50,10 +50,67 @@ variable "control_planes" {
     condition = (
       length(var.control_planes) >= 1 &&
       (length(var.control_planes) == 1 || length(var.control_planes) % 2 == 1) &&
-      (length(var.control_planes) == 1 || var.cluster_api_endpoint != null)
+      (length(var.control_planes) == 1 || var.cluster_api_endpoint != null || var.haproxy_enabled) &&
+      (!var.haproxy_enabled || (length(var.control_planes) >= 3 && var.cluster_api_endpoint == null))
     )
-    error_message = "Use one control plane or an odd number (3, 5, and so on); for multiple control planes, set cluster_api_endpoint to a stable VIP or load-balancer URL."
+    error_message = "Use one control plane or an odd number (3, 5, and so on). Multiple control planes require cluster_api_endpoint or local HAProxy; local HAProxy requires at least three control planes and cluster_api_endpoint = null."
   }
+}
+
+variable "haproxy_enabled" {
+  description = "Generate a local HAProxy TCP load-balancer configuration for the Kubernetes API. The service runs separately through Docker Compose."
+  type        = bool
+  default     = false
+}
+
+variable "haproxy_bind_address" {
+  description = "IPv4 address on the Libvirt host where local HAProxy listens. Null selects the Libvirt network gateway address."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.haproxy_bind_address == null || try(cidrhost("${var.haproxy_bind_address}/32", 0), "") != ""
+    error_message = "haproxy_bind_address must be null or a valid IPv4 address assigned to the HAProxy host."
+  }
+}
+
+variable "haproxy_port" {
+  description = "TCP port for the Kubernetes API frontend on the HAProxy host."
+  type        = number
+  default     = 6443
+
+  validation {
+    condition     = var.haproxy_port >= 1 && var.haproxy_port <= 65535 && floor(var.haproxy_port) == var.haproxy_port
+    error_message = "haproxy_port must be a whole number between 1 and 65535."
+  }
+}
+
+variable "haproxy_balance_algorithm" {
+  description = "HAProxy backend distribution algorithm for Kubernetes API TCP connections."
+  type        = string
+  default     = "roundrobin"
+
+  validation {
+    condition     = contains(["roundrobin", "leastconn", "source"], var.haproxy_balance_algorithm)
+    error_message = "haproxy_balance_algorithm must be roundrobin, leastconn, or source."
+  }
+}
+
+variable "haproxy_image" {
+  description = "Container image used for the local HAProxy service. Override with a version or digest approved for your environment."
+  type        = string
+  default     = "haproxy:3.2-alpine"
+
+  validation {
+    condition     = trimspace(var.haproxy_image) != ""
+    error_message = "haproxy_image must be a non-empty image reference."
+  }
+}
+
+variable "allow_scheduling_on_control_planes" {
+  description = "Remove the default control-plane taint so workloads may run on control-plane nodes. Keep false for an HA profile with workers."
+  type        = bool
+  default     = true
 }
 
 variable "workers" {
@@ -171,6 +228,16 @@ variable "kubernetes_version" {
   }
 }
 
+variable "ntp_servers" {
+  description = "Explicit NTP server IPs or DNS names configured on every Talos node; DNS names require working DNS."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.ntp_servers) > 0 && alltrue([for server in var.ntp_servers : trimspace(server) != ""])
+    error_message = "ntp_servers must contain at least one reachable NTP server."
+  }
+}
+
 variable "libvirt_uri" {
   description = "Libvirt connection URI, for example qemu:///system on Ubuntu."
   type        = string
@@ -242,7 +309,7 @@ variable "dhcp_end_host_offset" {
 }
 
 variable "qemu_uid" {
-  description = "Numeric UID of Libvirt's QEMU account on the Ubuntu host."
+  description = "Numeric UID of Libvirt's QEMU account on the Linux host."
   type        = string
 
   validation {
@@ -252,7 +319,7 @@ variable "qemu_uid" {
 }
 
 variable "qemu_gid" {
-  description = "Numeric GID of Libvirt's QEMU account's primary group on the Ubuntu host."
+  description = "Numeric GID of Libvirt's QEMU account's primary group on the Linux host."
   type        = string
 
   validation {

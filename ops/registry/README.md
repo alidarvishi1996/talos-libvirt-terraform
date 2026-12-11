@@ -4,25 +4,19 @@ This Compose service runs CNCF Distribution Registry on the Ubuntu KVM host. It 
 
 The Registry is an authenticated image store, not a pull-through cache. It serves only images that have been pushed into it. The root [README](../../README.md) contains the full image-copy and mirror-verification procedure.
 
-Registry layers, TLS keys, and credentials are stored under `runtime/`. That directory is ignored by Git and is separate from Terraform-managed infrastructure. `terraform destroy` removes the Libvirt network and VMs, but leaves the Registry files on the host.
+Registry layers, TLS keys, and credentials are stored under `runtime/`. That directory is ignored by Git and is separate from Terraform-managed infrastructure. `./terraform.sh destroy` removes the Libvirt network and VMs, but leaves the Registry files on the host.
 
 ## Start the Registry
 
-Run the following from the repository root. After a full `terraform destroy`, first recreate the network so the Registry can bind to its gateway:
+Run the following from the repository root. After a full `./terraform.sh destroy`, first recreate the network so the Registry can bind to its gateway:
 
-If `registry_mirror_enabled` is already `true` in `terraform.tfvars`, Terraform still validates the Registry credentials for this targeted apply. Load them before running Terraform. If this is a fresh setup without the CA yet, keep the example value `false` until after the network and Registry have been prepared.
-
-~~~bash
-source ops/registry/runtime/credentials.env
-export TF_VAR_registry_username="$REGISTRY_USERNAME"
-export TF_VAR_registry_password="$REGISTRY_PASSWORD"
-~~~
+If `registry_mirror_enabled` is already `true` in `terraform.tfvars`, `./terraform.sh` loads the Registry credentials automatically for this targeted apply. If this is a fresh setup without the CA yet, keep the example value `false` until after the network and Registry have been prepared.
 
 Then recreate the network:
 
 ~~~bash
-terraform init
-terraform apply -target=module.libvirt.libvirt_network.this
+./terraform.sh init
+./terraform.sh apply -target=module.libvirt.libvirt_network.this
 ~~~
 
 The targeted apply can also resolve or download the ISO cache because the Libvirt module depends on it. It does not create the virtual machines or bootstrap Kubernetes. Read the endpoint values Terraform calculated:
@@ -83,13 +77,10 @@ registry_ca_file         = "ops/registry/runtime/certs/ca.crt"
 Keep the credentials in the environment rather than the tfvars file:
 
 ~~~bash
-source ops/registry/runtime/credentials.env
-export TF_VAR_registry_username="$REGISTRY_USERNAME"
-export TF_VAR_registry_password="$REGISTRY_PASSWORD"
-terraform plan
+./terraform.sh plan
 ~~~
 
-For this bundled local Registry, leave `registry_mirror_endpoint = null`; Terraform calculates the endpoint from `network_cidr`, `gateway_host_offset`, and `registry_port`. Set `registry_ca_file` to `ops/registry/runtime/certs/ca.crt` and export both credentials as shown above. Terraform adds mirror rules for the hosts selected by `registry_mirror_sources` (five hosts by default), with the configured CA and authentication. `skipFallback` is enabled, so a missing local image fails rather than silently pulling from the public source. If you use an external registry endpoint instead, follow the public/private endpoint examples in the root README and skip this bundled Registry setup.
+For this bundled local Registry, leave `registry_mirror_endpoint = null`; Terraform calculates the endpoint from `network_cidr`, `gateway_host_offset`, and `registry_port`. Set `registry_ca_file` to `ops/registry/runtime/certs/ca.crt` and rely on `./terraform.sh` to load both credentials. Terraform adds mirror rules for the hosts selected by `registry_mirror_sources` (five hosts by default), with the configured CA and authentication. `skipFallback` is enabled, so a missing local image fails rather than silently pulling from the public source. If you use an external registry endpoint instead, follow the public/private endpoint examples in the root README and skip this bundled Registry setup.
 
 ## Persistence and network changes
 

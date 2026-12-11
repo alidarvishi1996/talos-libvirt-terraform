@@ -64,6 +64,31 @@ output "cluster_api_endpoint" {
   value       = local.cluster_api_endpoint
 }
 
+output "haproxy_enabled" {
+  description = "Whether this configuration generates a local HAProxy setup for the Kubernetes API."
+  value       = var.haproxy_enabled
+}
+
+output "haproxy_bind_address" {
+  description = "Local HAProxy bind address, or null when local HAProxy is disabled."
+  value       = var.haproxy_enabled ? local.haproxy_bind_address : null
+}
+
+output "haproxy_port" {
+  description = "Local HAProxy frontend port."
+  value       = var.haproxy_port
+}
+
+output "haproxy_balance_algorithm" {
+  description = "Configured HAProxy backend balancing algorithm."
+  value       = var.haproxy_balance_algorithm
+}
+
+output "haproxy_image" {
+  description = "Container image configured for the local HAProxy service."
+  value       = var.haproxy_image
+}
+
 output "pod_subnets" {
   description = "Kubernetes Pod network CIDRs."
   value       = var.pod_subnets
@@ -127,6 +152,6 @@ output "kubernetes_version" {
 }
 
 output "installer_image" {
-  description = "Talos Image Factory installer image used by the nodes."
-  value       = module.talos_image.installer_image
+  description = "Talos installer image reference used by the nodes."
+  value       = local.installer_image
 }

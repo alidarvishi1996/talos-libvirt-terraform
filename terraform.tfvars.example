@@ -2,6 +2,12 @@
 cluster_name    = "talos-lab"
 cluster_domain  = "cluster.local"
 cluster_api_endpoint = null # For multiple control planes, use a reachable VIP/load-balancer URL.
+haproxy_enabled      = false
+haproxy_bind_address = null # When enabled, defaults to this Libvirt network's gateway IP.
+haproxy_port         = 6443
+haproxy_balance_algorithm = "roundrobin"
+haproxy_image             = "haproxy:3.2-alpine"
+allow_scheduling_on_control_planes = true
 pod_subnets     = ["10.244.0.0/16"]
 service_subnets = ["10.96.0.0/12"]
 
@@ -10,6 +16,9 @@ talos_version      = "v1.14.7"
 talos_platform     = "metal"
 kubernetes_version = "1.37.0"
 talos_install_disk = "/dev/vda"
+# Internet-connected option; requires working DNS and outbound NTP (UDP/123).
+# For offline mode, replace with the IP of a reachable local NTP server.
+ntp_servers = ["time.cloudflare.com"]
 
 # Select exactly one bootstrap node. Use 1, 3, 5, ... control planes for etcd quorum.
 bootstrap_control_plane = "talos-lab"

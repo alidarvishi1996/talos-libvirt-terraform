@@ -51,19 +51,29 @@ locals {
     ]
   ]))
 
-  bootstrap_ip = local.control_plane_nodes[var.bootstrap_control_plane].ip
-  cluster_api_endpoint = coalesce(
-    var.cluster_api_endpoint,
-    "https://${local.bootstrap_ip}:6443"
-  )
-
-  # Keep a reusable copy outside the Libvirt pool so `terraform destroy` does
-  # not remove the downloaded ISO. A changed source URL gets a new cache file.
-  talos_iso_cache_file = "${path.root}/.cache/talos-${substr(sha256(module.talos_image.iso_url), 0, 16)}.iso"
+  bootstrap_ip         = local.control_plane_nodes[var.bootstrap_control_plane].ip
+  haproxy_bind_address = coalesce(var.haproxy_bind_address, local.network_gateway_ip)
+  cluster_api_endpoint = var.haproxy_enabled ? (
+    "https://${local.haproxy_bind_address}:${var.haproxy_port}"
+  ) : coalesce(var.cluster_api_endpoint, "https://${local.bootstrap_ip}:6443")
+  talos_iso_url        = module.talos_image.iso_url
+  installer_image      = module.talos_image.installer_image
+  talos_iso_cache_file = "${path.root}/.cache/talos-${substr(sha256(local.talos_iso_url), 0, 16)}.iso"
+  haproxy_config = var.haproxy_enabled ? templatefile("${path.module}/ops/haproxy/haproxy.cfg.tftpl", {
+    bind_address      = local.haproxy_bind_address
+    bind_port         = var.haproxy_port
+    balance_algorithm = var.haproxy_balance_algorithm
+    control_planes = [
+      for name in sort(keys(local.control_plane_nodes)) : {
+        name = name
+        ip   = local.control_plane_nodes[name].ip
+      }
+    ]
+  }) : ""
 }
 
 resource "terraform_data" "talos_iso_cache" {
-  triggers_replace = module.talos_image.iso_url
+  triggers_replace = local.talos_iso_url
 
   lifecycle {
     precondition {
@@ -80,7 +90,7 @@ resource "terraform_data" "talos_iso_cache" {
     EOT
 
     environment = {
-      TALOS_ISO_URL        = module.talos_image.iso_url
+      TALOS_ISO_URL        = local.talos_iso_url
       TALOS_ISO_CACHE_FILE = local.talos_iso_cache_file
     }
   }
@@ -121,8 +131,9 @@ module "talos_cluster" {
       system_disk_generation = module.libvirt.system_disk_generations[name]
     }
   }
-  installer_image         = module.talos_image.installer_image
+  installer_image         = local.installer_image
   kubernetes_version      = var.kubernetes_version
+  ntp_servers             = var.ntp_servers
   pod_subnets             = var.pod_subnets
   registry_endpoint       = local.registry_endpoint
   registry_mirror_sources = var.registry_mirror_sources
@@ -140,4 +151,40 @@ module "talos_cluster" {
       system_disk_generation = module.libvirt.system_disk_generations[name]
     }
   }
+  allow_scheduling_on_control_planes = var.allow_scheduling_on_control_planes
+
+  depends_on = [terraform_data.haproxy]
+}
+
+resource "terraform_data" "haproxy" {
+  count = var.haproxy_enabled ? 1 : 0
+
+  input = {
+    project_root = path.module
+    image        = var.haproxy_image
+  }
+
+  triggers_replace = [sha256(jsonencode({ config = local.haproxy_config, image = var.haproxy_image }))]
+
+  provisioner "local-exec" {
+    command = "bash \"${path.module}/scripts/haproxy.sh\" provision"
+
+    environment = {
+      HAPROXY_CONFIG_B64 = base64encode(local.haproxy_config)
+      HAPROXY_IMAGE      = var.haproxy_image
+      HAPROXY_PROJECT    = "talos-kubernetes-api"
+    }
+  }
+
+  provisioner "local-exec" {
+    when    = destroy
+    command = "bash \"${self.input.project_root}/scripts/haproxy.sh\" down"
+
+    environment = {
+      HAPROXY_IMAGE   = self.input.image
+      HAPROXY_PROJECT = "talos-kubernetes-api"
+    }
+  }
+
+  depends_on = [module.libvirt]
 }

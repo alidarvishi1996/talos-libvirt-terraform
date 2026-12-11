@@ -12,6 +12,11 @@ variable "cluster_api_endpoint" {
   type        = string
 }
 
+variable "allow_scheduling_on_control_planes" {
+  description = "Whether to remove the default control-plane taint and allow workloads on control-plane nodes."
+  type        = bool
+}
+
 variable "control_plane_nodes" {
   description = "Control-plane node endpoints and Libvirt identities keyed by node hostname."
   type = map(object({
@@ -43,6 +48,11 @@ variable "installer_image" {
 variable "kubernetes_version" {
   description = "Kubernetes release baked into the generated Talos machine configuration."
   type        = string
+}
+
+variable "ntp_servers" {
+  description = "Explicit NTP servers Talos nodes must reach before starting etcd."
+  type        = list(string)
 }
 
 variable "pod_subnets" {

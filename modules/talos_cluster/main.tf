@@ -30,6 +30,14 @@ locals {
     serviceSubnets = var.service_subnets
   })
 
+  time_sync_patch = yamlencode({
+    machine = {
+      time = {
+        servers = var.ntp_servers
+      }
+    }
+  })
+
   registry_mirror_patches = var.registry_mirror_enabled ? [
     yamlencode({
       machine = {
@@ -91,16 +99,18 @@ data "talos_machine_configuration" "control_plane" {
   config_patches = concat(
     [
       local.unattended_install_patch,
-      yamlencode({
-        apiVersion = "v1alpha1"
-        kind       = "KubeNodeConfig"
+    ],
+    var.allow_scheduling_on_control_planes ? [yamlencode({
+      apiVersion = "v1alpha1"
+      kind       = "KubeNodeConfig"
 
-        taints = {
-          "node-role.kubernetes.io/control-plane" = {
-            "$patch" = "delete"
-          }
+      taints = {
+        "node-role.kubernetes.io/control-plane" = {
+          "$patch" = "delete"
         }
-      }),
+      }
+    })] : [],
+    [
       yamlencode({
         apiVersion = "v1alpha1"
         kind       = "HostnameConfig"
@@ -112,6 +122,7 @@ data "talos_machine_configuration" "control_plane" {
         hostname   = each.key
       }),
       local.cluster_network_patch,
+      local.time_sync_patch,
     ],
     local.registry_mirror_patches
   )
@@ -141,6 +152,7 @@ data "talos_machine_configuration" "worker" {
         hostname   = each.key
       }),
       local.cluster_network_patch,
+      local.time_sync_patch,
     ],
     local.registry_mirror_patches
   )
